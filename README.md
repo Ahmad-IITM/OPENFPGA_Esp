@@ -2,6 +2,8 @@
 
 An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL) platform targeting **ESP32-S3 DevKit** (`esp32-s3-devkitc-1`) and **ESP32-S2 DevKit** (`esp32-s2-devkitm-1`) paired with an interactive **Virtual Z7-20** target board, plus optional JTAG programming for real FPGAs.
 
+> **[Read the Illustrated User Manual (MANUAL.md)](MANUAL.md)** · **[Download PDF (MANUAL.pdf)](MANUAL.pdf)** for step-by-step workflows, Z7-20 ↔ ESP32 pinout tables, Force Constant/Clock stimulus, and ILA debugging guides.
+
 ## Key Features
 
 - **Vivado-Style IDE & Project Manager (`ui/`)**: Tauri v2 + React + TypeScript workspace with Flow Navigator, Sources tree, RTL Schematic viewer, custom right-click context menus, and a detachable Virtual Z7-20 Board window.

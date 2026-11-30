@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/openfpga-xdc",
+    "crates/openfpga-sta",
+    "crates/openfpga-hw",
+    "crates/openfpga-wave",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"

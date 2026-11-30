@@ -1,0 +1,10 @@
+[package]
+name = "openfpga-xdc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "XDC constraint parser, Virtual Z7-20 pin mapper, and ESP32-S3 N16R8 DRC validator"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }

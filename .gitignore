@@ -1,0 +1,16 @@
+# Rust / Cargo
+/target
+**/target
+target/
+
+# Node / UI
+node_modules/
+dist/
+
+# ESP-IDF / Builds
+build/
+firmware/managed_components/
+
+# OS / IDE
+.DS_Store
+Thumbs.db

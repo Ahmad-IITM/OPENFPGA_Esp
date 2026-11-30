@@ -3,5 +3,11 @@ name = "openfpga-sta"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "XC7 utilization, native Windows Yosys runner, and educational petgraph STA engine"
 
 [dependencies]
+openfpga-xdc = { path = "../openfpga-xdc" }
+petgraph = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

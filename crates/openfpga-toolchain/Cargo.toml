@@ -1,0 +1,15 @@
+[package]
+name = "openfpga-toolchain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Managed oss-cad-suite auto-downloader and offline archive importer for OpenFPGA-ESP"
+
+[dependencies]
+futures-util = "0.3"
+openfpga-sta = { path = "../openfpga-sta" }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

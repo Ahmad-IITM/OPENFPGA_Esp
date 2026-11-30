@@ -1,0 +1,235 @@
+use crate::paths::{check_oss_cad_suite, ToolchainStatus};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use zip::ZipArchive;
+
+/// Current stage of a toolchain download or offline import operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolchainStage {
+    Downloading,
+    Extracting,
+    Verifying,
+    Complete,
+}
+
+/// Progress update emitted during toolchain download, extraction, and verification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolchainProgress {
+    pub stage: ToolchainStage,
+    pub bytes_downloaded: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f32,
+}
+
+/// Errors returned by the managed toolchain downloader and offline importer.
+#[derive(Debug, Error)]
+pub enum ToolchainError {
+    #[error("HTTP download failed: {0}")]
+    Http(#[from] reqwest::Error),
+
+    #[error("unexpected HTTP status {status} while downloading `{url}`")]
+    HttpStatus { status: u16, url: String },
+
+    #[error("filesystem I/O error: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("ZIP archive error: {0}")]
+    Zip(#[from] zip::result::ZipError),
+
+    #[error("offline archive not found at `{0}`")]
+    ArchiveNotFound(PathBuf),
+
+    #[error("unsupported archive format `{0}` (expected .zip or .exe)")]
+    UnsupportedArchiveFormat(PathBuf),
+
+    #[error("self-extracting archive failed with exit code {exit_code:?}: {stderr}")]
+    ExtractorFailed {
+        exit_code: Option<i32>,
+        stderr: String,
+    },
+
+    #[error("extraction completed, but `oss-cad-suite/bin/yosys.exe` was not found under `{0}`")]
+    YosysMissingAfterExtract(PathBuf),
+
+    #[error("background extraction task failed: {0}")]
+    JoinError(String),
+}
+
+/// Download and install `oss-cad-suite` from `url` into `root`, emitting progress updates.
+///
+/// Supports `.zip` archives and official Windows `.exe` self-extracting archives.
+pub async fn download_and_install_oss_cad_suite<F>(
+    root: &Path,
+    url: &str,
+    on_progress: F,
+) -> Result<PathBuf, ToolchainError>
+where
+    F: Fn(ToolchainProgress) + Send + Sync,
+{
+    tokio::fs::create_dir_all(root).await?;
+
+    let is_exe = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase()
+        .ends_with(".exe");
+    let ext = if is_exe { "exe" } else { "zip" };
+
+    let part_path = root.join(format!("oss-cad-suite-download.{ext}.part"));
+    let archive_path = root.join(format!("oss-cad-suite-download.{ext}"));
+
+    let response = reqwest::get(url).await?;
+    if !response.status().is_success() {
+        return Err(ToolchainError::HttpStatus {
+            status: response.status().as_u16(),
+            url: url.to_string(),
+        });
+    }
+
+    let total_bytes = response.content_length();
+    let mut file = tokio::fs::File::create(&part_path).await?;
+    let mut stream = response.bytes_stream();
+    let mut bytes_downloaded: u64 = 0;
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Downloading,
+        bytes_downloaded: 0,
+        total_bytes,
+        percent: 0.0,
+    });
+
+    while let Some(chunk) = stream.next().await {
+        let data = chunk?;
+        file.write_all(&data).await?;
+        bytes_downloaded = bytes_downloaded.saturating_add(data.len() as u64);
+
+        let percent = total_bytes
+            .filter(|&total| total > 0)
+            .map(|total| ((bytes_downloaded as f64 / total as f64) * 100.0) as f32)
+            .unwrap_or(0.0);
+
+        on_progress(ToolchainProgress {
+            stage: ToolchainStage::Downloading,
+            bytes_downloaded,
+            total_bytes,
+            percent,
+        });
+    }
+
+    file.flush().await?;
+    drop(file);
+
+    if archive_path.exists() {
+        let _ = tokio::fs::remove_file(&archive_path).await;
+    }
+    tokio::fs::rename(&part_path, &archive_path).await?;
+
+    let result = extract_archive(root, &archive_path, &on_progress).await;
+    let _ = tokio::fs::remove_file(&archive_path).await;
+    result
+}
+
+/// Extract a `.zip` or Windows self-extracting `.exe` archive into `root` and verify `yosys`.
+pub(crate) async fn extract_archive<F>(
+    root: &Path,
+    archive_path: &Path,
+    on_progress: &F,
+) -> Result<PathBuf, ToolchainError>
+where
+    F: Fn(ToolchainProgress) + Send + Sync,
+{
+    let ext = archive_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Extracting,
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: 0.0,
+    });
+
+    match ext.as_deref() {
+        Some("zip") => {
+            let root_owned = root.to_path_buf();
+            let archive_owned = archive_path.to_path_buf();
+            tokio::task::spawn_blocking(move || extract_zip_sync(&archive_owned, &root_owned))
+                .await
+                .map_err(|e| ToolchainError::JoinError(e.to_string()))??;
+        }
+        Some("exe") => {
+            let out_flag = format!("-o{}", root.display());
+            let output = Command::new(archive_path)
+                .arg("-y")
+                .arg(&out_flag)
+                .output()
+                .await?;
+            if !output.status.success() {
+                return Err(ToolchainError::ExtractorFailed {
+                    exit_code: output.status.code(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                });
+            }
+        }
+        _ => {
+            return Err(ToolchainError::UnsupportedArchiveFormat(
+                archive_path.to_path_buf(),
+            ));
+        }
+    }
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Verifying,
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: 95.0,
+    });
+
+    match check_oss_cad_suite(root) {
+        ToolchainStatus::Ready { yosys_path, .. } => {
+            on_progress(ToolchainProgress {
+                stage: ToolchainStage::Complete,
+                bytes_downloaded: 0,
+                total_bytes: None,
+                percent: 100.0,
+            });
+            Ok(yosys_path)
+        }
+        ToolchainStatus::NotInstalled => {
+            Err(ToolchainError::YosysMissingAfterExtract(root.to_path_buf()))
+        }
+    }
+}
+
+fn extract_zip_sync(archive_path: &Path, target_dir: &Path) -> Result<(), ToolchainError> {
+    let file = File::open(archive_path)?;
+    let mut archive = ZipArchive::new(file)?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let out_path = target_dir.join(rel_path);
+
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out_file = File::create(&out_path)?;
+            io::copy(&mut entry, &mut out_file)?;
+        }
+    }
+
+    Ok(())
+}

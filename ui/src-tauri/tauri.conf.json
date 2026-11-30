@@ -37,7 +37,8 @@
     "windows": {
       "allowDowngrades": true,
       "nsis": {
-        "installMode": "both"
+        "installMode": "both",
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   }

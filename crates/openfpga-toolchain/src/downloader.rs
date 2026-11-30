@@ -1,4 +1,4 @@
-use crate::paths::{check_oss_cad_suite, ToolchainStatus};
+use crate::paths::{check_oss_cad_suite, resolve_ghdl_path, ToolchainStatus};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -62,6 +62,12 @@ pub enum ToolchainError {
 
     #[error("could not find a Windows x64 asset in the latest oss-cad-suite GitHub release")]
     ReleaseAssetNotFound,
+
+    #[error("extraction completed, but `ghdl.exe` was not found under `{0}`")]
+    GhdlMissingAfterExtract(PathBuf),
+
+    #[error("could not find a Windows x64 .zip asset in the latest GHDL GitHub release")]
+    GhdlReleaseAssetNotFound,
 }
 
 #[derive(Debug, Deserialize)]
@@ -265,6 +271,90 @@ where
     let result = extract_archive(root, &archive_path, &on_progress).await;
     let _ = tokio::fs::remove_file(&archive_path).await;
     result
+}
+
+const DEFAULT_GHDL_LATEST_API_URL: &str =
+    "https://api.github.com/repos/ghdl/ghdl/releases/latest";
+
+/// Download and install standalone GHDL (Windows x64 `.zip`) into `<managed_root>/ghdl/`.
+/// Pass `"latest"` or an empty string for `url_or_latest` to auto-resolve the latest
+/// official GitHub release asset, or provide a direct `.zip` URL.
+pub async fn download_and_install_ghdl<F>(
+    managed_root: &Path,
+    url_or_latest: &str,
+    on_progress: F,
+) -> Result<PathBuf, ToolchainError>
+where
+    F: Fn(ToolchainProgress) + Send + Sync,
+{
+    let ghdl_dir = managed_root.join("ghdl");
+    tokio::fs::create_dir_all(&ghdl_dir).await?;
+
+    let trimmed = url_or_latest.trim();
+    let download_url = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("latest") {
+        let client = reqwest::Client::builder()
+            .user_agent("OpenFPGA-ESP/0.1")
+            .build()?;
+        let body = client
+            .get(DEFAULT_GHDL_LATEST_API_URL)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let release: GitHubRelease = serde_json::from_str(&body)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
+        release
+            .assets
+            .into_iter()
+            .find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".zip")
+                    && (n.contains("ucrt64") || n.contains("mingw64") || n.contains("win64"))
+            })
+            .ok_or(ToolchainError::GhdlReleaseAssetNotFound)?
+            .browser_download_url
+    } else {
+        trimmed.to_string()
+    };
+
+    let archive_path = ghdl_dir.join("_ghdl_download.zip");
+    download_binary_file(&download_url, &archive_path, &on_progress).await?;
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Extracting,
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: 0.0,
+    });
+
+    let ghdl_dir_owned = ghdl_dir.clone();
+    let archive_owned = archive_path.clone();
+    tokio::task::spawn_blocking(move || extract_zip_sync(&archive_owned, &ghdl_dir_owned))
+        .await
+        .map_err(|e| ToolchainError::JoinError(e.to_string()))??;
+
+    let _ = tokio::fs::remove_file(&archive_path).await;
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Verifying,
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: 100.0,
+    });
+
+    let ghdl_exe = resolve_ghdl_path(managed_root)
+        .ok_or_else(|| ToolchainError::GhdlMissingAfterExtract(ghdl_dir))?;
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Complete,
+        bytes_downloaded: 0,
+        total_bytes: None,
+        percent: 100.0,
+    });
+
+    Ok(ghdl_exe)
 }
 
 /// Extract a `.tgz`, `.tar.gz`, `.zip`, or Windows self-extracting `.exe` archive into `root` and verify `yosys`.

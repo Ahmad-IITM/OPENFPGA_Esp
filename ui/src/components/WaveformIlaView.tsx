@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronRight,
@@ -14,35 +14,51 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  Minimize2,
 } from "lucide-react";
-import type {
-  EspModelId,
-  ForceSpec,
-  IlaCaptureMode,
-  IlaConfig,
-  IlaStatus,
-  IlaTriggerCondition,
-  SignalForce,
-  SimulationConfig,
-  TargetMode,
-  DeviceTelemetryFrame,
-  WaveRadix,
-  WaveSignal,
-  WaveformData,
+import {
+  MAX_ILA_SAMPLES,
+  type AnalyzerMode,
+  type DeviceTelemetryFrame,
+  type EspModelId,
+  type ForceSpec,
+  type IlaCaptureMode,
+  type IlaConfig,
+  type IlaStatus,
+  type IlaTriggerCondition,
+  type ResolvedBinding,
+  type SignalForce,
+  type SimulationConfig,
+  type TargetMode,
+  type WaveRadix,
+  type WaveSignal,
+  type WaveformData,
 } from "../types";
 import { VivadoContextMenu, type ContextMenuItem } from "./VivadoContextMenu";
 import { ForceModal, type ForceTab } from "./ForceModal";
+import { ResizeSplitter, usePersistedSize } from "./ResizeSplitter";
+import type { ProbeDirection, ProbeOption } from "../utils/hdlProbes";
 
-export interface ProbeOption {
-  name: string;
-  width: number;
-}
+export type { ProbeOption };
+
+type DisplayRadix = WaveRadix | "Ascii";
+type WaveStyle = "digital" | "analog_step" | "analog_linear";
+type TraceColor = "#22C55E" | "#06B6D4" | "#F59E0B" | "#EC4899";
+
+const TRACE_COLORS: Array<{ value: TraceColor; label: string }> = [
+  { value: "#22C55E", label: "Classic Green (#22C55E)" },
+  { value: "#06B6D4", label: "Cyan (#06B6D4)" },
+  { value: "#F59E0B", label: "Amber (#F59E0B)" },
+  { value: "#EC4899", label: "Magenta (#EC4899)" },
+];
 
 interface WaveformIlaViewProps {
   waveform: WaveformData | null;
   waveformSource: "sim" | "ila" | "stimulus" | null;
   ilaStatus: IlaStatus;
   connected: boolean;
+  esp32Detected: boolean;
+  drcBindings?: ResolvedBinding[];
   telemetry: DeviceTelemetryFrame | null;
   virtualInputsMask: number;
   targetMode: TargetMode;
@@ -53,16 +69,17 @@ interface WaveformIlaViewProps {
   onArmIla: (config: IlaConfig) => void;
   onRunImmediateIla: (config: IlaConfig) => void;
   onSimulateForces: (config: SimulationConfig) => void;
+  onResetWaveform: () => void;
   onForceVlaInputs: (mask: number) => void;
   onRunSim: () => void;
   simBusy: boolean;
 }
 
-type BottomTab = "trigger" | "settings" | "status" | "forces";
+type BottomTab = "split" | "trigger" | "settings" | "status" | "forces";
 type TriggerOp = "RisingEdge" | "FallingEdge" | "AnyEdge" | "Equals" | "NotEquals" | "GreaterOrEqual" | "LessOrEqual";
 
 const TIMESCALES = ["1fs", "10fs", "100fs", "1ps", "10ps", "100ps", "1ns", "10ns", "100ns", "1us", "1ms"];
-const SAMPLE_DEPTHS = [128, 256, 512, 1024, 2048, 4096, 8192];
+const SAMPLE_DEPTHS = [64, 128, 256, 512, 1024];
 
 const DEFAULT_PROBES: ProbeOption[] = [
   { name: "sysclk", width: 1 },
@@ -88,12 +105,16 @@ function parseNumericVal(raw: string): number {
   return Number.isNaN(n) ? 0 : n;
 }
 
-function formatSignalValue(raw: string, width: number, radix: WaveRadix): string {
+function formatSignalValue(raw: string, width: number, radix: DisplayRadix): string {
   if (!raw) return width > 1 ? `${width}'b0` : "0";
   if (raw.includes("x") || raw.includes("X") || raw.includes("z") || raw.includes("Z")) {
     return raw;
   }
   const num = parseNumericVal(raw);
+  if (radix === "Ascii") {
+    const ch = num & 0xff;
+    return ch >= 32 && ch <= 126 ? `'${String.fromCharCode(ch)}'` : `\\x${ch.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
   if (radix === "Bin") {
     return width === 1 ? (num ? "1" : "0") : `${width}'b${(num >>> 0).toString(2).padStart(width, "0")}`;
   }
@@ -152,6 +173,8 @@ export function WaveformIlaView({
   waveformSource,
   ilaStatus,
   connected,
+  esp32Detected,
+  drcBindings,
   telemetry,
   virtualInputsMask,
   targetMode,
@@ -162,32 +185,71 @@ export function WaveformIlaView({
   onArmIla,
   onRunImmediateIla,
   onSimulateForces,
+  onResetWaveform,
   onForceVlaInputs,
   onRunSim,
   simBusy,
 }: WaveformIlaViewProps) {
   const probeCatalog = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of DEFAULT_PROBES) map.set(p.name, p.width);
-    for (const p of availableProbes ?? []) map.set(p.name, p.width);
-    for (const s of waveform?.signals ?? []) map.set(s.name, s.width);
-    for (const f of simConfig.forces) map.set(f.signal, f.width);
-    return Array.from(map.entries()).map(([name, width]) => ({ name, width }));
+    const map = new Map<string, { width: number; direction: ProbeDirection }>();
+    const seed = availableProbes && availableProbes.length > 0 ? availableProbes : DEFAULT_PROBES;
+    for (const p of seed) {
+      map.set(p.name, { width: p.width, direction: p.direction ?? "INTERNAL" });
+    }
+    for (const s of waveform?.signals ?? []) {
+      if (!map.has(s.name)) {
+        map.set(s.name, { width: s.width, direction: "INTERNAL" });
+      }
+    }
+    for (const f of simConfig.forces) {
+      if (!map.has(f.signal)) {
+        map.set(f.signal, { width: f.width, direction: "INTERNAL" });
+      }
+    }
+    return Array.from(map.entries()).map(([name, meta]) => ({
+      name,
+      width: meta.width,
+      direction: meta.direction,
+    }));
   }, [availableProbes, waveform, simConfig.forces]);
 
-  const [selectedProbes, setSelectedProbes] = useState<string[]>([
-    "sysclk",
-    "sw[0]",
-    "btn[0]",
-    "ld[0]",
-    "ld[1]",
-    "cnt[7:0]",
-  ]);
+  const [hiddenProbes, setHiddenProbes] = useState<string[]>([]);
+  const selectedProbes = useMemo(
+    () => probeCatalog.map((p) => p.name).filter((n) => !hiddenProbes.includes(n)),
+    [probeCatalog, hiddenProbes]
+  );
   const [probePickerOpen, setProbePickerOpen] = useState(false);
+  const [probeSearch, setProbeSearch] = useState("");
+  const [probeDirFilter, setProbeDirFilter] = useState<"ALL" | ProbeDirection>("ALL");
   const [customProbeName, setCustomProbeName] = useState("");
+  const [customProbes, setCustomProbes] = useState<ProbeOption[]>([]);
+  const [isFullScreen, setIsFullScreen] = useState(false);
 
-  // Per-signal radix overrides
-  const [radixMap, setRadixMap] = useState<Record<string, WaveRadix>>({});
+  useEffect(() => {
+    if (!isFullScreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsFullScreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullScreen]);
+
+  // Per-signal display overrides (radix, waveform style, trace color, HIL input source)
+  const [radixMap, setRadixMap] = useState<Record<string, DisplayRadix>>({});
+  const [styleMap, setStyleMap] = useState<Record<string, WaveStyle>>({});
+  const [colorMap, setColorMap] = useState<Record<string, TraceColor>>({});
+  const [hilSourceOverride, setHilSourceOverride] = useState<Record<string, "virtual" | "physical">>({});
+
+  // Resizable ILA pane dimensions (persisted in localStorage)
+  const [signalTableWidth, setSignalTableWidth] = usePersistedSize("ila_sig_w", 510, 280, 820);
+  const [bottomDeckHeight, setBottomDeckHeight] = usePersistedSize("ila_deck_h", 235, 130, 480);
+  const [trigPaneWidth, setTrigPaneWidth] = usePersistedSize("ila_trig_w", 360, 200, 650);
+  const [settingsPaneWidth, setSettingsPaneWidth] = usePersistedSize("ila_set_w", 340, 200, 600);
+  const [collapsedPanes, setCollapsedPanes] = useState<Record<"trigger" | "settings" | "status", boolean>>({
+    trigger: false,
+    settings: false,
+    status: false,
+  });
 
   // Trigger setup state
   const [triggerProbe, setTriggerProbe] = useState("ld[0]");
@@ -195,20 +257,31 @@ export function WaveformIlaView({
   const [triggerRadix, setTriggerRadix] = useState<WaveRadix>("Hex");
   const [triggerValue, setTriggerValue] = useState("1");
 
-  // ILA settings state
+  // ILA settings state (strict 1..1024 sample ceiling)
   const [captureMode, setCaptureMode] = useState<IlaCaptureMode>("Basic");
   const [sampleDepth, setSampleDepth] = useState(256);
   const [triggerPosPct, setTriggerPosPct] = useState(25);
+  const [manualAnalyzerMode, setManualAnalyzerMode] = useState<AnalyzerMode | null>(null);
 
-  // Bottom tab
-  const [bottomTab, setBottomTab] = useState<BottomTab>("trigger");
+  const hlaAvailable = esp32Detected || connected;
+  const analyzerMode: AnalyzerMode =
+    manualAnalyzerMode === "HLA" && !hlaAvailable
+      ? "VLA"
+      : manualAnalyzerMode ?? (hlaAvailable ? "HLA" : "VLA");
+
+  // Bottom tab (defaults to 3-pane split overview)
+  const [bottomTab, setBottomTab] = useState<BottomTab>("split");
 
   // Zoom & cursor
   const [zoom, setZoom] = useState(1);
   const [cursorTime, setCursorTime] = useState<number>(0);
 
   // Context menu & Force modal
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; signal: string; width: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<
+    | { kind: "signal"; x: number; y: number; signal: string; width: number }
+    | { kind: "canvas"; x: number; y: number; signal: string; width: number; clickedTime: number; clickedVal: number }
+    | null
+  >(null);
   const [forceModal, setForceModal] = useState<{ open: boolean; signal: string; width: number; tab: ForceTab }>({
     open: false,
     signal: "sysclk",
@@ -218,8 +291,12 @@ export function WaveformIlaView({
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const preTriggerSamples = Math.max(0, Math.min(sampleDepth - 1, Math.round((sampleDepth * triggerPosPct) / 100)));
-  const postTriggerSamples = Math.max(1, sampleDepth - preTriggerSamples);
+  const clampedDepth = Math.min(MAX_ILA_SAMPLES, Math.max(1, sampleDepth));
+  const preTriggerSamples = Math.max(
+    0,
+    Math.min(clampedDepth - 1, Math.round((clampedDepth * triggerPosPct) / 100))
+  );
+  const postTriggerSamples = Math.max(1, clampedDepth - preTriggerSamples);
 
   const buildIlaConfig = (overrideMode?: IlaCaptureMode): IlaConfig => {
     const val = parseNumericVal(triggerValue);
@@ -236,7 +313,7 @@ export function WaveformIlaView({
       probe_signals: selectedProbes.length > 0 ? selectedProbes : probeCatalog.map((p) => p.name),
       trigger_signal: triggerProbe,
       condition,
-      sample_depth: sampleDepth,
+      sample_depth: clampedDepth,
       pre_trigger_samples: preTriggerSamples,
       capture_mode: overrideMode ?? captureMode,
     };
@@ -262,6 +339,44 @@ export function WaveformIlaView({
     return map;
   }, [simConfig.forces]);
 
+  const bindingBySignal = useMemo(() => {
+    const map = new Map<string, ResolvedBinding>();
+    for (const b of drcBindings ?? []) {
+      map.set(b.port_name, b);
+    }
+    return map;
+  }, [drcBindings]);
+
+  const getSignalSourceBadge = (signalName: string): { label: string; cls: string } => {
+    const force = forceBySignal.get(signalName);
+    if (force) {
+      return {
+        label: `VIRTUAL / ${formatForceBadge(force.spec)}`,
+        cls: "bg-[#FEF3C7] text-[#B45309]",
+      };
+    }
+    const binding = bindingBySignal.get(signalName);
+    if (binding && binding.esp32_gpio > 0) {
+      return {
+        label: `PIN GPIO${binding.esp32_gpio}`,
+        cls: "bg-[#DCFCE7] text-[#15803D]",
+      };
+    }
+    const isKnownTopPort =
+      (availableProbes ?? []).some((p) => p.name === signalName) ||
+      /^(sysclk|sw|btn|ld|ja|jb)/.test(signalName);
+    if (isKnownTopPort) {
+      return {
+        label: "VIRTUAL / FORCED",
+        cls: "bg-[#E8F1FB] text-[#005299]",
+      };
+    }
+    return {
+      label: "INTERNAL NET",
+      cls: "bg-[#F1F5F9] text-[#475569]",
+    };
+  };
+
   const upsertForce = (force: SignalForce) => {
     const next = simConfig.forces.filter((f) => f.signal !== force.signal);
     next.push(force);
@@ -277,6 +392,56 @@ export function WaveformIlaView({
 
   const releaseAllForces = () => {
     onChangeSimConfig({ ...simConfig, forces: [] });
+  };
+
+  const handleQuickConstantChange = (signalName: string, width: number, nextVal: string) => {
+    let nextForces: SignalForce[];
+    if (!nextVal) {
+      nextForces = simConfig.forces.filter((f) => f.signal !== signalName);
+    } else {
+      const radix = width === 1 ? "Bin" : "Hex";
+      const updated: SignalForce = {
+        signal: signalName,
+        width: Math.max(1, width),
+        spec: {
+          type: "Constant",
+          value: nextVal,
+          radix,
+          start_time: null,
+          duration: null,
+        },
+      };
+      nextForces = [...simConfig.forces.filter((f) => f.signal !== signalName), updated];
+    }
+    const nextConfig: SimulationConfig = { ...simConfig, forces: nextForces };
+    onChangeSimConfig(nextConfig);
+    if (waveform === null && analyzerMode === "VLA") {
+      onSimulateForces(nextConfig);
+    }
+  };
+
+  const getQuickConstantOptions = (width: number): Array<{ value: string; label: string }> => {
+    if (width <= 1) {
+      return [
+        { value: "0", label: "0" },
+        { value: "1", label: "1" },
+      ];
+    }
+    if (width <= 4) {
+      return Array.from({ length: Math.min(16, 1 << width) }, (_, n) => {
+        const hex = n.toString(16).toUpperCase();
+        const bin = n.toString(2).padStart(width, "0");
+        return { value: hex, label: `${hex} (${bin})` };
+      });
+    }
+    const allOnes = ((1 << Math.min(16, width)) - 1).toString(16).toUpperCase();
+    return [
+      { value: "00", label: "0x00" },
+      { value: "0F", label: "0x0F" },
+      { value: "55", label: "0x55" },
+      { value: "AA", label: "0xAA" },
+      { value: allOnes, label: `0x${allOnes}` },
+    ];
   };
 
   const jumpToTime = (t: number) => {
@@ -327,17 +492,73 @@ export function WaveformIlaView({
 
   const openContextForSignal = (e: React.MouseEvent, signal: string, width: number) => {
     e.preventDefault();
-    setCtxMenu({ x: e.clientX, y: e.clientY, signal, width });
+    setCtxMenu({ kind: "signal", x: e.clientX, y: e.clientY, signal, width });
   };
 
-  const ctxItems: ContextMenuItem[] = ctxMenu
+  const openContextForCanvas = (e: React.MouseEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = Math.max(0, e.clientX - rect.left - 8);
+    const relY = e.clientY - rect.top - rulerHeight;
+    const rowIdx = Math.max(0, Math.min(visibleSignals.length - 1, Math.floor(relY / rowHeight)));
+    const sig = visibleSignals[rowIdx];
+    if (!sig) return;
+    const clickedTime = Math.min(endTime, Math.max(0, Math.round(relX / basePxPerUnit)));
+    const clickedVal = parseNumericVal(valueAtTime(sig, clickedTime));
+    setCtxMenu({
+      kind: "canvas",
+      x: e.clientX,
+      y: e.clientY,
+      signal: sig.name,
+      width: sig.width,
+      clickedTime,
+      clickedVal,
+    });
+  };
+
+  const radixSubmenuFor = (signalName: string): ContextMenuItem[] => {
+    const current = radixMap[signalName] ?? "Hex";
+    return (
+      [
+        { id: "Hex", label: "Hexadecimal (HEX)" },
+        { id: "Bin", label: "Binary (BIN)" },
+        { id: "Unsigned", label: "Unsigned Decimal (DEC)" },
+        { id: "Dec", label: "Signed Decimal (SDEC)" },
+        { id: "Ascii", label: "ASCII" },
+      ] as const
+    ).map((r) => ({
+      id: `radix-${r.id}`,
+      label: r.label,
+      checked: current === r.id,
+      onClick: () => setRadixMap((prev) => ({ ...prev, [signalName]: r.id })),
+    }));
+  };
+
+  const activeSignalForceSpec = ctxMenu ? forceBySignal.get(ctxMenu.signal)?.spec : undefined;
+
+  const ctxItems: ContextMenuItem[] = !ctxMenu
+    ? []
+    : ctxMenu.kind === "signal"
     ? [
         {
-          id: "force-const",
-          label: "Force Constant...",
-          shortcut: "C",
-          onClick: () =>
-            setForceModal({ open: true, signal: ctxMenu.signal, width: ctxMenu.width, tab: "constant" }),
+          id: "force-const-sub",
+          label: "Force Constant",
+          children: [
+            ...getQuickConstantOptions(ctxMenu.width).map((opt) => ({
+              id: `fc-${opt.value}`,
+              label: opt.label,
+              checked:
+                activeSignalForceSpec?.type === "Constant" &&
+                activeSignalForceSpec.value.toUpperCase() === opt.value,
+              onClick: () => handleQuickConstantChange(ctxMenu.signal, ctxMenu.width, opt.value),
+            })),
+            {
+              id: "fc-custom",
+              label: "Custom Value...",
+              onClick: () =>
+                setForceModal({ open: true, signal: ctxMenu.signal, width: ctxMenu.width, tab: "constant" }),
+            },
+          ],
         },
         {
           id: "force-clock",
@@ -354,31 +575,206 @@ export function WaveformIlaView({
         },
         {
           id: "release-force",
-          label: "Release Force",
+          label: "Release Force (Unforce)",
           disabled: !forceBySignal.has(ctxMenu.signal),
           danger: true,
           onClick: () => releaseForce(ctxMenu.signal),
         },
         {
+          id: "release-all",
+          label: "Release All Forces",
+          disabled: simConfig.forces.length === 0,
+          danger: true,
+          onClick: releaseAllForces,
+        },
+        {
+          id: "hil-source-sub",
+          label: "Input Source Mode (HIL)",
+          dividerBefore: true,
+          children: [
+            {
+              id: "src-virtual",
+              label: "Virtual / IDE Driven (Pinless)",
+              checked: (hilSourceOverride[ctxMenu.signal] ?? (bindingBySignal.has(ctxMenu.signal) ? "physical" : "virtual")) === "virtual",
+              onClick: () =>
+                setHilSourceOverride((prev) => ({ ...prev, [ctxMenu.signal]: "virtual" })),
+            },
+            {
+              id: "src-physical",
+              label: bindingBySignal.get(ctxMenu.signal)
+                ? `Physical GPIO (PIN GPIO${bindingBySignal.get(ctxMenu.signal)!.esp32_gpio})`
+                : "Physical GPIO Pin (from .xdc)",
+              disabled: !bindingBySignal.has(ctxMenu.signal),
+              checked: (hilSourceOverride[ctxMenu.signal] ?? (bindingBySignal.has(ctxMenu.signal) ? "physical" : "virtual")) === "physical",
+              onClick: () =>
+                setHilSourceOverride((prev) => ({ ...prev, [ctxMenu.signal]: "physical" })),
+            },
+          ],
+        },
+        {
+          id: "radix-sub",
+          label: "Radix & Display",
+          children: radixSubmenuFor(ctxMenu.signal),
+        },
+        {
           id: "set-trig",
           label: "Set as Trigger Probe",
           dividerBefore: true,
-          onClick: () => {
-            setTriggerProbe(ctxMenu.signal);
-            setBottomTab("trigger");
-          },
+          onClick: () => setTriggerProbe(ctxMenu.signal),
+        },
+        {
+          id: "copy-name",
+          label: "Copy Signal Name",
+          onClick: () => navigator.clipboard?.writeText(ctxMenu.signal).catch(() => {}),
         },
         {
           id: "remove-probe",
           label: "Hide Probe from View",
           onClick: () =>
-            setSelectedProbes((prev) => prev.filter((p) => p !== ctxMenu.signal)),
+            setHiddenProbes((prev) =>
+              prev.includes(ctxMenu.signal) ? prev : [...prev, ctxMenu.signal]
+            ),
         },
       ]
-    : [];
+    : [
+        {
+          id: "wf-style-sub",
+          label: "Waveform Style",
+          children: [
+            {
+              id: "style-digital",
+              label: "Digital Step (Logic)",
+              checked: (styleMap[ctxMenu.signal] ?? "digital") === "digital",
+              onClick: () => setStyleMap((prev) => ({ ...prev, [ctxMenu.signal]: "digital" })),
+            },
+            {
+              id: "style-analog-step",
+              label: "Analog Step (Sample & Hold)",
+              checked: styleMap[ctxMenu.signal] === "analog_step",
+              onClick: () => setStyleMap((prev) => ({ ...prev, [ctxMenu.signal]: "analog_step" })),
+            },
+            {
+              id: "style-analog-linear",
+              label: "Analog Linear (Interpolated)",
+              checked: styleMap[ctxMenu.signal] === "analog_linear",
+              onClick: () => setStyleMap((prev) => ({ ...prev, [ctxMenu.signal]: "analog_linear" })),
+            },
+          ],
+        },
+        {
+          id: "wf-radix-sub",
+          label: "Radix",
+          children: radixSubmenuFor(ctxMenu.signal),
+        },
+        {
+          id: "wf-color-sub",
+          label: "Trace Color Accent",
+          children: TRACE_COLORS.map((c) => ({
+            id: `clr-${c.value}`,
+            label: c.label,
+            checked: (colorMap[ctxMenu.signal] ?? "#22C55E") === c.value,
+            onClick: () => setColorMap((prev) => ({ ...prev, [ctxMenu.signal]: c.value })),
+          })),
+        },
+        {
+          id: "place-cursor",
+          label: `Place Cursor (C) Here (${ctxMenu.clickedTime}${waveform?.timescale ?? simConfig.timescale})`,
+          dividerBefore: true,
+          onClick: () => setCursorTime(ctxMenu.clickedTime),
+        },
+        {
+          id: "trig-rise",
+          label: "Set Trigger on Rising Edge (0->1)",
+          onClick: () => {
+            setTriggerProbe(ctxMenu.signal);
+            setTriggerOp("RisingEdge");
+          },
+        },
+        {
+          id: "trig-fall",
+          label: "Set Trigger on Falling Edge (1->0)",
+          onClick: () => {
+            setTriggerProbe(ctxMenu.signal);
+            setTriggerOp("FallingEdge");
+          },
+        },
+        {
+          id: "trig-eq",
+          label: `Set Trigger on Value == ${ctxMenu.clickedVal}`,
+          onClick: () => {
+            setTriggerProbe(ctxMenu.signal);
+            setTriggerOp("Equals");
+            setTriggerValue(String(ctxMenu.clickedVal));
+          },
+        },
+        {
+          id: "jump-trig",
+          label: "Jump to Trigger (T)",
+          onClick: () => jumpToTime(triggerTime),
+        },
+        {
+          id: "zoom-in",
+          label: "Zoom In",
+          dividerBefore: true,
+          onClick: () => setZoom((z) => Math.min(8, z * 1.4)),
+        },
+        {
+          id: "zoom-out",
+          label: "Zoom Out",
+          onClick: () => setZoom((z) => Math.max(0.25, z / 1.4)),
+        },
+        {
+          id: "zoom-fit",
+          label: "Zoom Fit",
+          onClick: () => setZoom(1),
+        },
+        {
+          id: "hide-probe",
+          label: "Hide Probe",
+          dividerBefore: true,
+          onClick: () =>
+            setHiddenProbes((prev) =>
+              prev.includes(ctxMenu.signal) ? prev : [...prev, ctxMenu.signal]
+            ),
+        },
+        {
+          id: "show-all-probes",
+          label: "Show All Probes",
+          disabled: hiddenProbes.length === 0,
+          onClick: () => setHiddenProbes([]),
+        },
+      ];
+
+  const fullProbeCatalog = useMemo(() => {
+    const map = new Map<string, { width: number; direction: ProbeDirection }>();
+    for (const p of probeCatalog) map.set(p.name, { width: p.width, direction: p.direction });
+    for (const p of customProbes) {
+      if (!map.has(p.name)) map.set(p.name, { width: p.width, direction: p.direction ?? "INTERNAL" });
+    }
+    return Array.from(map.entries()).map(([name, meta]) => ({
+      name,
+      width: meta.width,
+      direction: meta.direction,
+    }));
+  }, [probeCatalog, customProbes]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = probeSearch.trim().toLowerCase();
+    return fullProbeCatalog.filter((p) => {
+      if (probeDirFilter !== "ALL" && p.direction !== probeDirFilter) return false;
+      if (q && !p.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [fullProbeCatalog, probeSearch, probeDirFilter]);
 
   return (
-    <div className="flex h-full flex-col bg-[#FFFFFF] text-[12px] text-[#1E1E1E] select-none">
+    <div
+      className={
+        isFullScreen
+          ? "fixed inset-0 z-50 flex flex-col bg-[#FFFFFF] text-[12px] text-[#1E1E1E] select-none"
+          : "flex h-full flex-col bg-[#FFFFFF] text-[12px] text-[#1E1E1E] select-none"
+      }
+    >
       {/* Top Timing & Waveform Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#C8CDD2] bg-[#F0F0F0] px-2.5 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -448,20 +844,52 @@ export function WaveformIlaView({
               Probes ({selectedProbes.length})
             </button>
             {probePickerOpen && (
-              <div className="absolute left-0 top-full z-40 mt-1 w-64 rounded border border-[#B6BCC2] bg-white p-2 shadow-lg">
+              <div className="absolute left-0 top-full z-40 mt-1 w-72 rounded border border-[#B6BCC2] bg-white p-2 shadow-lg">
                 <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-[#1E1E1E]">
-                  <span>Select Waveform Probes</span>
-                  <button
-                    type="button"
-                    onClick={() => setProbePickerOpen(false)}
-                    className="text-[10px] text-[#0066B8] hover:underline"
-                  >
-                    Done
-                  </button>
+                  <span>Select Waveform Probes ({selectedProbes.length}/{fullProbeCatalog.length})</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setHiddenProbes([])}
+                      className="text-[10px] text-[#0066B8] hover:underline"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProbePickerOpen(false)}
+                      className="text-[10px] text-[#0066B8] hover:underline"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={probeSearch}
+                  onChange={(e) => setProbeSearch(e.target.value)}
+                  placeholder="Filter probes..."
+                  className="mb-1.5 w-full rounded border border-[#C8CDD2] px-2 py-0.5 text-[11px]"
+                />
+                <div className="mb-1.5 flex gap-1">
+                  {(["ALL", "IN", "OUT", "INTERNAL"] as const).map((dir) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => setProbeDirFilter(dir)}
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                        probeDirFilter === dir
+                          ? "bg-[#0066B8] text-white"
+                          : "bg-[#F0F0F0] text-[#555] hover:bg-[#E6E8EB]"
+                      }`}
+                    >
+                      {dir}
+                    </button>
+                  ))}
                 </div>
                 <div className="max-h-44 space-y-1 overflow-y-auto border-y border-[#E6E8EB] py-1">
-                  {probeCatalog.map((p) => {
-                    const checked = selectedProbes.includes(p.name);
+                  {filteredCatalog.map((p) => {
+                    const checked = !hiddenProbes.includes(p.name);
                     return (
                       <label
                         key={p.name}
@@ -472,13 +900,18 @@ export function WaveformIlaView({
                             type="checkbox"
                             checked={checked}
                             onChange={(e) => {
-                              if (e.target.checked) setSelectedProbes((prev) => [...prev, p.name]);
-                              else setSelectedProbes((prev) => prev.filter((x) => x !== p.name));
+                              if (e.target.checked) {
+                                setHiddenProbes((prev) => prev.filter((x) => x !== p.name));
+                              } else {
+                                setHiddenProbes((prev) => [...prev, p.name]);
+                              }
                             }}
                           />
                           {p.name}
                         </span>
-                        <span className="text-[10px] text-[#777]">{p.width}b</span>
+                        <span className="text-[9px] text-[#777]">
+                          {p.direction} · {p.width}b
+                        </span>
                       </label>
                     );
                   })}
@@ -495,8 +928,11 @@ export function WaveformIlaView({
                     type="button"
                     onClick={() => {
                       const trimmed = customProbeName.trim();
-                      if (trimmed && !selectedProbes.includes(trimmed)) {
-                        setSelectedProbes((prev) => [...prev, trimmed]);
+                      if (trimmed) {
+                        setCustomProbes((prev) =>
+                          prev.some((p) => p.name === trimmed) ? prev : [...prev, { name: trimmed, width: 1, direction: "INTERNAL" }]
+                        );
+                        setHiddenProbes((prev) => prev.filter((x) => x !== trimmed));
                         setCustomProbeName("");
                       }
                     }}
@@ -593,10 +1029,52 @@ export function WaveformIlaView({
             onClick={() => onSimulateForces(simConfig)}
             disabled={simBusy || simConfig.forces.length === 0}
             className="flex items-center gap-1 rounded border border-[#0066B8] bg-[#E8F1FB] px-2 py-0.5 text-[11px] font-semibold text-[#005299] hover:bg-[#D5E6FA] disabled:opacity-45"
-            title="Simulate using active Forces / Stimulus"
+            title={
+              waveform
+                ? `Run ahead +${simConfig.duration}${simConfig.timescale} from t=${waveform.end_time}`
+                : `Simulate ${simConfig.duration}${simConfig.timescale} using active Forces`
+            }
           >
             <Zap className="h-3 w-3" />
-            Simulate Forces ({simConfig.forces.length})
+            {waveform ? `Run +${simConfig.duration}${simConfig.timescale}` : `Simulate (${simConfig.forces.length})`}
+          </button>
+
+          {waveform && (
+            <button
+              type="button"
+              onClick={() => {
+                setCursorTime(0);
+                onResetWaveform();
+              }}
+              className="flex items-center gap-1 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEE2E2]"
+              title="Restart simulation back to t = 0"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Restart (t=0)
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setIsFullScreen((f) => !f)}
+            className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold ${
+              isFullScreen
+                ? "border-[#EF4444] bg-[#FEE2E2] text-[#B91C1C] hover:bg-[#FECACA]"
+                : "border-[#C8CDD2] bg-white text-[#1E1E1E] hover:bg-[#E8F1FB]"
+            }`}
+            title={isFullScreen ? "Exit Full Screen (Esc)" : "Expand Waveform to Fill Screen"}
+          >
+            {isFullScreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" />
+                Exit Fill
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5 text-[#0066B8]" />
+                Fill Screen
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -617,6 +1095,37 @@ export function WaveformIlaView({
           </span>
         </div>
         <div className="flex items-center gap-2 text-[11px]">
+          <div className="flex items-center overflow-hidden rounded border border-[#C8CDD2] bg-white">
+            <button
+              type="button"
+              onClick={() => setManualAnalyzerMode("VLA")}
+              className={`px-2 py-0.5 text-[10px] font-semibold ${
+                analyzerMode === "VLA"
+                  ? "bg-[#0066B8] text-white"
+                  : "text-[#444] hover:bg-[#F0F0F0]"
+              }`}
+              title="Virtual Logic Analyzer (software simulation, no ESP32 required)"
+            >
+              VLA
+            </button>
+            <button
+              type="button"
+              disabled={!hlaAvailable}
+              onClick={() => setManualAnalyzerMode("HLA")}
+              className={`border-l border-[#C8CDD2] px-2 py-0.5 text-[10px] font-semibold disabled:opacity-40 ${
+                analyzerMode === "HLA"
+                  ? "bg-[#15803D] text-white"
+                  : "text-[#444] hover:bg-[#F0F0F0]"
+              }`}
+              title={
+                hlaAvailable
+                  ? "Hardware Logic Analyzer (1..1024 samples from ESP32 CXXRTL ring buffer)"
+                  : "Connect an ESP32-S3 or ESP32-S2 DevKit to enable HLA"
+              }
+            >
+              HLA
+            </button>
+          </div>
           <span className="rounded bg-[#E6E8EB] px-1.5 py-0.5 font-medium text-[#333]">{targetLabel}</span>
           <span
             className={`rounded px-1.5 py-0.5 font-medium ${
@@ -676,21 +1185,29 @@ export function WaveformIlaView({
         ) : (
           <>
             {/* Left Signal Table */}
-            <div className="w-[410px] shrink-0 overflow-y-auto border-r border-[#C8CDD2] bg-[#FAFAFA]">
+            <div
+              className="shrink-0 overflow-y-auto bg-[#FAFAFA]"
+              style={{ width: `${signalTableWidth}px` }}
+            >
               <div
-                className="grid grid-cols-[1fr_32px_78px_56px_64px_64px] items-center border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 text-[10px] font-semibold uppercase tracking-wide text-[#444]"
+                className="grid grid-cols-[1fr_26px_96px_68px_48px_56px_56px] items-center border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 text-[10px] font-semibold uppercase tracking-wide text-[#444]"
                 style={{ height: `${rulerHeight}px` }}
               >
                 <span>Signal</span>
                 <span className="text-center">W</span>
+                <span>Source</span>
                 <span>Force</span>
                 <span>Radix</span>
                 <span className="text-right text-[#0066B8]">@ C</span>
-                <span className="text-right text-[#B45309]">@ T</span>
+                <span className="text-right text-[#DC2626]">@ T</span>
               </div>
 
               {visibleSignals.map((sig) => {
+                const sourceBadge = getSignalSourceBadge(sig.name);
                 const activeForce = forceBySignal.get(sig.name);
+                const constVal =
+                  activeForce?.spec.type === "Constant" ? activeForce.spec.value.toUpperCase() : "";
+                const quickOpts = getQuickConstantOptions(sig.width);
                 const effRadix = radixMap[sig.name] ?? sig.radix;
                 const cVal = formatSignalValue(valueAtTime(sig, cursorTime), sig.width, effRadix);
                 const tVal = formatSignalValue(valueAtTime(sig, triggerTime), sig.width, effRadix);
@@ -699,53 +1216,72 @@ export function WaveformIlaView({
                   <div
                     key={sig.id || sig.name}
                     onContextMenu={(e) => openContextForSignal(e, sig.name, sig.width)}
-                    className="grid grid-cols-[1fr_32px_78px_56px_64px_64px] items-center border-b border-[#EAEDF0] px-2 text-[11px] hover:bg-[#E8F1FB]"
+                    className="grid grid-cols-[1fr_26px_96px_68px_48px_56px_56px] items-center border-b border-[#EAEDF0] px-2 text-[11px] hover:bg-[#E8F1FB]"
                     style={{ height: `${rowHeight}px` }}
-                    title="Right-click to Force Constant, Force Clock, or Release Force"
+                    title="Right-click for Force Clock / Pulse / Pattern, or use Force dropdown"
                   >
                     <span className="truncate font-mono font-medium text-[#1E1E1E]">{sig.name}</span>
                     <span className="text-center font-mono text-[10px] text-[#666]">{sig.width}</span>
                     <span className="truncate">
-                      {activeForce ? (
-                        <span className="inline-block rounded bg-[#FEF3C7] px-1 py-0.5 font-mono text-[9px] font-semibold text-[#B45309]">
-                          {formatForceBadge(activeForce.spec)}
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-[#999]">—</span>
-                      )}
+                      <span
+                        className={`inline-block rounded px-1 py-0.5 font-mono text-[9px] font-semibold ${sourceBadge.cls}`}
+                      >
+                        {sourceBadge.label}
+                      </span>
                     </span>
+                    <select
+                      value={constVal}
+                      onChange={(e) => handleQuickConstantChange(sig.name, sig.width, e.target.value)}
+                      className="rounded border border-[#D0D5DA] bg-white px-0.5 py-0 font-mono text-[10px] text-[#1E1E1E]"
+                      title="Quick Force Constant (None, 0/1, or 0..F)"
+                    >
+                      <option value="">None</option>
+                      {quickOpts.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                     <select
                       value={effRadix}
                       onChange={(e) =>
-                        setRadixMap((prev) => ({ ...prev, [sig.name]: e.target.value as WaveRadix }))
+                        setRadixMap((prev) => ({ ...prev, [sig.name]: e.target.value as DisplayRadix }))
                       }
                       className="rounded border border-[#D0D5DA] bg-white px-0.5 py-0 text-[10px] text-[#333]"
                     >
                       <option value="Hex">HEX</option>
-                      <option value="Dec">DEC</option>
+                      <option value="Dec">SDEC</option>
                       <option value="Bin">BIN</option>
                       <option value="Unsigned">UNS</option>
+                      <option value="Ascii">ASC</option>
                     </select>
                     <span className="truncate text-right font-mono text-[10px] font-semibold text-[#0066B8]">
                       {cVal}
                     </span>
-                    <span className="truncate text-right font-mono text-[10px] text-[#B45309]">{tVal}</span>
+                    <span className="truncate text-right font-mono text-[10px] text-[#DC2626]">{tVal}</span>
                   </div>
                 );
               })}
             </div>
 
-            {/* Right SVG Waveform Canvas */}
-            <div ref={scrollContainerRef} className="min-w-0 flex-1 overflow-auto bg-[#FFFFFF]">
+            <ResizeSplitter
+              orientation="col"
+              onDelta={(d) => setSignalTableWidth((w) => w + d)}
+              title="Resize Signal Table / Waveform Canvas"
+            />
+
+            {/* Right SVG Waveform Canvas (Classic Black + Green Oscilloscope Style) */}
+            <div ref={scrollContainerRef} className="min-w-0 flex-1 overflow-auto bg-[#05070A]">
               <svg
                 width={svgWidth}
                 height={rulerHeight + visibleSignals.length * rowHeight + 8}
                 onClick={handleSvgClick}
-                className="block cursor-crosshair"
+                onContextMenu={openContextForCanvas}
+                className="block cursor-crosshair bg-[#05070A]"
               >
                 {/* Ruler Background */}
-                <rect x={0} y={0} width={svgWidth} height={rulerHeight} fill="#F4F6F8" />
-                <line x1={0} y1={rulerHeight} x2={svgWidth} y2={rulerHeight} stroke="#C8CDD2" />
+                <rect x={0} y={0} width={svgWidth} height={rulerHeight} fill="#0B110D" />
+                <line x1={0} y1={rulerHeight} x2={svgWidth} y2={rulerHeight} stroke="#1E3A2A" />
 
                 {/* Time Ticks */}
                 {(() => {
@@ -756,15 +1292,15 @@ export function WaveformIlaView({
                     const x = 8 + t * basePxPerUnit;
                     return (
                       <g key={t}>
-                        <line x1={x} y1={rulerHeight - 6} x2={x} y2={rulerHeight} stroke="#888" />
+                        <line x1={x} y1={rulerHeight - 6} x2={x} y2={rulerHeight} stroke="#22C55E" />
                         <line
                           x1={x}
                           y1={rulerHeight}
                           x2={x}
                           y2={rulerHeight + visibleSignals.length * rowHeight}
-                          stroke="#F1F3F5"
+                          stroke="#16221A"
                         />
-                        <text x={x + 2} y={14} fontSize={10} fill="#555" fontFamily="monospace">
+                        <text x={x + 2} y={14} fontSize={10} fill="#86EFAC" fontFamily="monospace">
                           {t}
                           {waveform.timescale}
                         </text>
@@ -780,7 +1316,36 @@ export function WaveformIlaView({
                   const yLow = yTop + rowHeight - 6;
                   const yMid = (yHigh + yLow) / 2;
                   const effRadix = radixMap[sig.name] ?? sig.radix;
+                  const traceStyle = styleMap[sig.name] ?? "digital";
+                  const traceColor = colorMap[sig.name] ?? "#22C55E";
+                  const scalarStroke = traceColor === "#22C55E" ? "#00FF66" : traceColor;
                   const transitions = sig.transitions.length > 0 ? sig.transitions : [[0, "0"] as [number, string]];
+
+                  if (traceStyle !== "digital") {
+                    const maxVal = sig.width >= 16 ? 65535 : Math.max(1, (1 << sig.width) - 1);
+                    const points: string[] = [];
+                    for (let i = 0; i < transitions.length; i++) {
+                      const [t, val] = transitions[i];
+                      const nextT = i + 1 < transitions.length ? transitions[i + 1][0] : endTime;
+                      const num = Math.min(maxVal, Math.max(0, parseNumericVal(val)));
+                      const y = yLow - (num / maxVal) * (yLow - yHigh);
+                      const x1 = 8 + t * basePxPerUnit;
+                      const x2 = 8 + nextT * basePxPerUnit;
+                      if (traceStyle === "analog_step" && i > 0) {
+                        const prevNum = Math.min(maxVal, Math.max(0, parseNumericVal(transitions[i - 1][1])));
+                        const prevY = yLow - (prevNum / maxVal) * (yLow - yHigh);
+                        points.push(`${x1},${prevY}`);
+                      }
+                      points.push(`${x1},${y}`);
+                      if (traceStyle === "analog_step") points.push(`${x2},${y}`);
+                    }
+                    return (
+                      <g key={sig.id || sig.name}>
+                        <line x1={0} y1={yTop + rowHeight} x2={svgWidth} y2={yTop + rowHeight} stroke="#16221A" />
+                        <polyline fill="none" stroke={scalarStroke} strokeWidth={1.7} points={points.join(" ")} />
+                      </g>
+                    );
+                  }
 
                   if (sig.width === 1) {
                     const points: string[] = [];
@@ -804,9 +1369,9 @@ export function WaveformIlaView({
                           y1={yTop + rowHeight}
                           x2={svgWidth}
                           y2={yTop + rowHeight}
-                          stroke="#F0F2F4"
+                          stroke="#16221A"
                         />
-                        <polyline fill="none" stroke="#0B6A0B" strokeWidth={1.6} points={points.join(" ")} />
+                        <polyline fill="none" stroke={scalarStroke} strokeWidth={1.8} points={points.join(" ")} />
                       </g>
                     );
                   }
@@ -819,7 +1384,7 @@ export function WaveformIlaView({
                         y1={yTop + rowHeight}
                         x2={svgWidth}
                         y2={yTop + rowHeight}
-                        stroke="#F0F2F4"
+                        stroke="#16221A"
                       />
                       {transitions.map(([t, val], i) => {
                         const nextT = i + 1 < transitions.length ? transitions[i + 1][0] : endTime;
@@ -830,7 +1395,7 @@ export function WaveformIlaView({
                         const label = formatSignalValue(val, sig.width, effRadix);
                         return (
                           <g key={`${t}-${i}`}>
-                            <polygon points={poly} fill="#EDF5FC" stroke="#0066B8" strokeWidth={1.2} />
+                            <polygon points={poly} fill="#052E16" stroke={traceColor} strokeWidth={1.3} />
                             {x2 - x1 > 28 && (
                               <text
                                 x={(x1 + x2) / 2}
@@ -838,7 +1403,7 @@ export function WaveformIlaView({
                                 textAnchor="middle"
                                 fontSize={10}
                                 fontFamily="monospace"
-                                fill="#004480"
+                                fill="#DCFCE7"
                               >
                                 {label}
                               </text>
@@ -860,11 +1425,11 @@ export function WaveformIlaView({
                         y1={0}
                         x2={tx}
                         y2={rulerHeight + visibleSignals.length * rowHeight}
-                        stroke="#D97706"
-                        strokeWidth={1.5}
+                        stroke="#EF4444"
+                        strokeWidth={1.6}
                         strokeDasharray="4 2"
                       />
-                      <rect x={tx - 7} y={1} width={14} height={13} rx={2} fill="#D97706" />
+                      <rect x={tx - 7} y={1} width={14} height={13} rx={2} fill="#EF4444" />
                       <text x={tx} y={11} textAnchor="middle" fontSize={9} fontWeight="bold" fill="#FFFFFF">
                         T
                       </text>
@@ -882,11 +1447,11 @@ export function WaveformIlaView({
                         y1={0}
                         x2={cx}
                         y2={rulerHeight + visibleSignals.length * rowHeight}
-                        stroke="#0066B8"
+                        stroke="#22D3EE"
                         strokeWidth={1.5}
                       />
-                      <rect x={cx - 7} y={1} width={14} height={13} rx={2} fill="#0066B8" />
-                      <text x={cx} y={11} textAnchor="middle" fontSize={9} fontWeight="bold" fill="#FFFFFF">
+                      <rect x={cx - 7} y={1} width={14} height={13} rx={2} fill="#22D3EE" />
+                      <text x={cx} y={11} textAnchor="middle" fontSize={9} fontWeight="bold" fill="#000000">
                         C
                       </text>
                     </g>
@@ -898,11 +1463,21 @@ export function WaveformIlaView({
         )}
       </div>
 
-      {/* Bottom 4-Tab ILA / Forces Dashboard */}
-      <div className="flex h-[210px] shrink-0 flex-col bg-[#F5F6F7]">
+      <ResizeSplitter
+        orientation="row"
+        onDelta={(d) => setBottomDeckHeight((h) => h - d)}
+        title="Resize Waveform / ILA Control Deck"
+      />
+
+      {/* Bottom Resizable ILA / Forces Control Deck */}
+      <div
+        className="flex shrink-0 flex-col bg-[#F5F6F7]"
+        style={{ height: `${bottomDeckHeight}px` }}
+      >
         <div className="flex items-center border-b border-[#C8CDD2] bg-[#E6E8EB] px-2">
           {(
             [
+              { id: "split", label: "hw_ila_0 Dashboard (Split)", icon: Activity },
               { id: "trigger", label: "Trigger Setup - hw_ila_0", icon: Radio },
               { id: "settings", label: "Settings - hw_ila_0", icon: Settings2 },
               { id: "status", label: "Status - hw_ila_0", icon: Sliders },
@@ -930,6 +1505,192 @@ export function WaveformIlaView({
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto bg-white p-3">
+          {bottomTab === "split" && (
+            <div className="flex h-full min-h-0 w-full overflow-hidden rounded border border-[#C8CDD2]">
+              {/* Pane 1: Trigger Setup - hw_ila_0 */}
+              <div
+                className="flex shrink-0 flex-col overflow-hidden bg-white"
+                style={{ width: collapsedPanes.trigger ? "34px" : `${trigPaneWidth}px` }}
+              >
+                <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 text-[11px] font-semibold">
+                  {!collapsedPanes.trigger && <span className="truncate">Trigger Setup - hw_ila_0</span>}
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedPanes((p) => ({ ...p, trigger: !p.trigger }))}
+                    className="rounded px-1 text-[10px] text-[#444] hover:bg-[#D0D7DE]"
+                    title={collapsedPanes.trigger ? "Expand Trigger Setup" : "Collapse Trigger Setup"}
+                  >
+                    {collapsedPanes.trigger ? "▸" : "▾"}
+                  </button>
+                </div>
+                {!collapsedPanes.trigger && (
+                  <div className="flex-1 space-y-2 overflow-auto p-2 text-[11px]">
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-0.5 text-[10px] font-medium text-[#555]">
+                        Probe
+                        <select
+                          value={triggerProbe}
+                          onChange={(e) => setTriggerProbe(e.target.value)}
+                          className="rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5 font-mono text-[11px]"
+                        >
+                          {fullProbeCatalog.map((p) => (
+                            <option key={p.name} value={p.name}>
+                              {p.name} ({p.width}b)
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-[10px] font-medium text-[#555]">
+                        Operator
+                        <select
+                          value={triggerOp}
+                          onChange={(e) => setTriggerOp(e.target.value as TriggerOp)}
+                          className="rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5 text-[11px]"
+                        >
+                          <option value="RisingEdge">Rising Edge (0-&gt;1)</option>
+                          <option value="FallingEdge">Falling Edge (1-&gt;0)</option>
+                          <option value="AnyEdge">Any Edge</option>
+                          <option value="Equals">== (Equals)</option>
+                          <option value="NotEquals">!= (Not Equals)</option>
+                          <option value="GreaterOrEqual">&gt;=</option>
+                          <option value="LessOrEqual">&lt;=</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!connected}
+                        onClick={() => onArmIla(buildIlaConfig("Basic"))}
+                        className="flex items-center gap-1 rounded bg-[#0066B8] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#005299] disabled:opacity-45"
+                      >
+                        <Play className="h-3 w-3" />
+                        Run Trigger
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRunImmediateIla(buildIlaConfig("Immediate"))}
+                        className="flex items-center gap-1 rounded border border-[#0066B8] bg-[#E8F1FB] px-2.5 py-1 text-[10px] font-semibold text-[#005299] hover:bg-[#D5E6FA]"
+                      >
+                        <Zap className="h-3 w-3" />
+                        Immediate
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {!collapsedPanes.trigger && (
+                <ResizeSplitter
+                  orientation="col"
+                  onDelta={(d) => setTrigPaneWidth((w) => w + d)}
+                  title="Resize Trigger Setup / Settings"
+                />
+              )}
+
+              {/* Pane 2: Settings - hw_ila_0 */}
+              <div
+                className="flex shrink-0 flex-col overflow-hidden bg-white"
+                style={{ width: collapsedPanes.settings ? "34px" : `${settingsPaneWidth}px` }}
+              >
+                <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 text-[11px] font-semibold">
+                  {!collapsedPanes.settings && <span className="truncate">Settings - hw_ila_0</span>}
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedPanes((p) => ({ ...p, settings: !p.settings }))}
+                    className="rounded px-1 text-[10px] text-[#444] hover:bg-[#D0D7DE]"
+                    title={collapsedPanes.settings ? "Expand Settings" : "Collapse Settings"}
+                  >
+                    {collapsedPanes.settings ? "▸" : "▾"}
+                  </button>
+                </div>
+                {!collapsedPanes.settings && (
+                  <div className="grid flex-1 grid-cols-2 gap-2 overflow-auto p-2 text-[11px]">
+                    <label className="flex flex-col gap-0.5 text-[10px] font-medium text-[#555]">
+                      Mode
+                      <select
+                        value={captureMode}
+                        onChange={(e) => setCaptureMode(e.target.value as IlaCaptureMode)}
+                        className="rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5 text-[11px]"
+                      >
+                        <option value="Basic">BASIC</option>
+                        <option value="Immediate">IMMEDIATE</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-[10px] font-medium text-[#555]">
+                      Depth (Max {MAX_ILA_SAMPLES})
+                      <select
+                        value={clampedDepth}
+                        onChange={(e) => setSampleDepth(Number.parseInt(e.target.value, 10))}
+                        className="rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5 font-mono text-[11px]"
+                      >
+                        {SAMPLE_DEPTHS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="col-span-2 flex flex-col gap-0.5 text-[10px] font-medium text-[#555]">
+                      Trigger Position: {triggerPosPct}% (Pre {preTriggerSamples} / Post {postTriggerSamples})
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={triggerPosPct}
+                        onChange={(e) => setTriggerPosPct(Number.parseInt(e.target.value, 10))}
+                        className="accent-[#0066B8]"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {!collapsedPanes.settings && (
+                <ResizeSplitter
+                  orientation="col"
+                  onDelta={(d) => setSettingsPaneWidth((w) => w + d)}
+                  title="Resize Settings / Status"
+                />
+              )}
+
+              {/* Pane 3: Status - hw_ila_0 */}
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
+                <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 text-[11px] font-semibold">
+                  {!collapsedPanes.status && <span className="truncate">Status - hw_ila_0</span>}
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedPanes((p) => ({ ...p, status: !p.status }))}
+                    className="rounded px-1 text-[10px] text-[#444] hover:bg-[#D0D7DE]"
+                    title={collapsedPanes.status ? "Expand Status" : "Collapse Status"}
+                  >
+                    {collapsedPanes.status ? "▸" : "▾"}
+                  </button>
+                </div>
+                {!collapsedPanes.status && (
+                  <div className="flex-1 space-y-1.5 overflow-auto p-2 text-[11px]">
+                    <div>
+                      <span className="text-[10px] font-semibold uppercase text-[#666]">Analyzer: </span>
+                      <span className="font-semibold text-[#1E1E1E]">
+                        {analyzerMode} · {statusBadgeText}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-semibold uppercase text-[#666]">Target: </span>
+                      <span className="font-medium text-[#1E1E1E]">
+                        {targetLabel} ({connected ? "Connected" : esp32Detected ? "Detected" : "Offline"})
+                      </span>
+                    </div>
+                    <div className="font-mono text-[10px] text-[#444]">
+                      Samples: {Math.min(MAX_ILA_SAMPLES, totalSamplesInWave)}/{clampedDepth} · Trig #{Math.min(clampedDepth - 1, triggerSampleIdx)}
+                    </div>
+                    <div className="text-[10px] font-medium text-[#0066B8]">Source: {dataSourceLabel}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {bottomTab === "trigger" && (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-end gap-3">
@@ -1121,19 +1882,24 @@ export function WaveformIlaView({
           {bottomTab === "status" && (
             <div className="grid max-w-3xl grid-cols-2 gap-3 text-[11px]">
               <div className="rounded border border-[#E6E8EB] bg-[#FAFAFA] p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[#666]">Core State (hw_ila_0)</div>
-                <div className="mt-1 font-semibold text-[#1E1E1E]">{statusBadgeText}</div>
+                <div className="text-[10px] font-semibold uppercase text-[#666]">Analyzer Mode &amp; Core State</div>
+                <div className="mt-1 font-semibold text-[#1E1E1E]">
+                  {analyzerMode === "HLA"
+                    ? "HLA (ESP32 CXXRTL Ring Buffer)"
+                    : "VLA (Virtual / Software Simulation)"}{" "}
+                  · {statusBadgeText}
+                </div>
               </div>
               <div className="rounded border border-[#E6E8EB] bg-[#FAFAFA] p-2.5">
                 <div className="text-[10px] font-semibold uppercase text-[#666]">Active Hardware Target</div>
                 <div className="mt-1 font-semibold text-[#1E1E1E]">
-                  {targetLabel} {connected ? "(Connected)" : "(Offline)"}
+                  {targetLabel} {connected ? "(Connected)" : esp32Detected ? "(ESP32 Detected)" : "(Offline)"}
                 </div>
               </div>
               <div className="rounded border border-[#E6E8EB] bg-[#FAFAFA] p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[#666]">Captured Samples / Trigger Index</div>
+                <div className="text-[10px] font-semibold uppercase text-[#666]">Captured Samples / Trigger Index (Max {MAX_ILA_SAMPLES})</div>
                 <div className="mt-1 font-mono text-[#1E1E1E]">
-                  {totalSamplesInWave} samples @ Trigger #{triggerSampleIdx} ({triggerPosPct}%)
+                  {Math.min(MAX_ILA_SAMPLES, totalSamplesInWave)} / {clampedDepth} samples @ Trigger #{Math.min(clampedDepth - 1, triggerSampleIdx)} ({triggerPosPct}%)
                 </div>
               </div>
               <div className="rounded border border-[#E6E8EB] bg-[#FAFAFA] p-2.5">
@@ -1203,7 +1969,27 @@ export function WaveformIlaView({
                           </span>
                         </td>
                         <td className="px-2 py-1 font-mono text-[10px] text-[#444]">
-                          {formatForceSummary(f.spec, simConfig.timescale)}
+                          {f.spec.type === "Constant" ? (
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={f.spec.value.toUpperCase()}
+                                onChange={(e) => handleQuickConstantChange(f.signal, f.width, e.target.value)}
+                                className="rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#1E1E1E]"
+                              >
+                                <option value="">None (Release)</option>
+                                {getQuickConstantOptions(f.width).map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="text-[#666]">
+                                {formatForceSummary(f.spec, simConfig.timescale)}
+                              </span>
+                            </div>
+                          ) : (
+                            formatForceSummary(f.spec, simConfig.timescale)
+                          )}
                         </td>
                         <td className="px-2 py-1 text-right">
                           <button
@@ -1225,12 +2011,16 @@ export function WaveformIlaView({
         </div>
       </div>
 
-      {/* Right-click Vivado Context Menu */}
+      {/* Right-click Vivado Context Menu (Signal Row or Waveform Canvas) */}
       {ctxMenu && (
         <VivadoContextMenu
           x={ctxMenu.x}
           y={ctxMenu.y}
-          title={`${ctxMenu.signal} (${ctxMenu.width}b)`}
+          title={
+            ctxMenu.kind === "canvas"
+              ? `${ctxMenu.signal} @ ${ctxMenu.clickedTime}${waveform?.timescale ?? simConfig.timescale} (= ${ctxMenu.clickedVal})`
+              : `${ctxMenu.signal} (${ctxMenu.width}b)`
+          }
           items={ctxItems}
           onClose={() => setCtxMenu(null)}
         />
@@ -1247,9 +2037,7 @@ export function WaveformIlaView({
         onClose={() => setForceModal((m) => ({ ...m, open: false }))}
         onApplyForce={(force) => {
           upsertForce(force);
-          if (!selectedProbes.includes(force.signal)) {
-            setSelectedProbes((prev) => [...prev, force.signal]);
-          }
+          setHiddenProbes((prev) => prev.filter((p) => p !== force.signal));
         }}
       />
     </div>

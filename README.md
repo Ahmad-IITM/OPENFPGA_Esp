@@ -6,14 +6,13 @@ An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL)
 
 ## Key Features
 
-- **Vivado-Style IDE & Project Manager (`ui/`)**: Tauri v2 + React + TypeScript workspace with Flow Navigator, Sources tree, RTL Schematic viewer, custom right-click context menus, and a detachable Virtual Z7-20 Board window.
+- **Vivado-Style IDE & Resizable Panes (`ui/`)**: Tauri v2 + React + TypeScript workspace with drag-resizable splitters, **Reset Layout**, Flow Navigator, Sources tree, Vivado-style syntax-highlighted code editor (VHDL, Verilog/SV, XDC) with inline error/warning highlights and clickable `Messages` jump-to-line, RTL Schematic viewer, and detachable Virtual Z7-20 Board window.
 - **Multi-Target ESP32 HIL & Serial COM Detection**: Automatic Windows PnP/CIM COM port enumeration, ESP32-S3 / ESP32-S2 model detection & selector, and gated **Flash ESP32** workflow using PlatformIO (`pio`) + CXXRTL simulation firmware.
-- **Built-In Toolchain & Isolated Python/PlatformIO Installer**: Offline OSS CAD Suite (Yosys / Icarus Verilog) support plus an isolated Python + PlatformIO installer that detects existing installations and avoids `PYTHONHOME` / `PYTHONPATH` / user-site conflicts.
-- **Z7-20 ↔ ESP32 GPIO XDC Mapping (`crates/openfpga-xdc`)**: Single-source-of-truth non-multimedia pinout mapping (`sysclk`, `sw[0..3]`, `btn[0..3]`, `ld[0..3]`, `ld4_r/g/b`, `ld5_r/g/b`, Pmod `jb[0..3]`, `jc[0..3]`) with commented-by-default `.xdc` templates for ESP32-S3 and ESP32-S2 and DRC validation.
-- **4-Pane ILA / VLA Waveform & Stimulus Engine (`crates/openfpga-wave`)**:
-  - Interactive waveform viewer with Trigger (`T`) and Cursor (`C`) markers, per-signal radix (`HEX | DEC | BIN | UNSIGNED`), and probe picker.
-  - Right-click **Force Constant**, **Force Clock**, **Force Pulse / Pattern**, and **Release Force** controls with custom timescale (`1fs`–`1ms`), period, and duration.
-  - **Trigger Setup**, **Settings** (`BASIC` / `IMMEDIATE`, sample depth `128`–`8192`, trigger position `0%`–`100%`), **Status**, and **Forces / Stimulus** tabs.
+- **Built-In Toolchain, GHDL & Isolated Python/PlatformIO Installer**: Offline/online OSS CAD Suite (Yosys / Icarus Verilog), standalone **GHDL** downloader for VHDL elaboration/synthesis/simulation, and an isolated Python + PlatformIO installer (`%LOCALAPPDATA%\OpenFPGA-ESP\toolchains\platformio`).
+- **Z7-20 ↔ ESP32 GPIO XDC Mapping (`crates/openfpga-xdc`)**: Single-source-of-truth non-multimedia pinout mapping (`sysclk`, `sw[0..1]`, `btn[0..3]`, `ld[0..3]`, `ld4_r/g/b`, `ld5_r/g/b`, Pmod `ja[0..3]`, `jb[0..1]`) with commented-by-default `.xdc` templates for ESP32-S3 and ESP32-S2 and DRC validation.
+- **Unified HLA / VLA 4-Pane Waveform & Stimulus Engine (`crates/openfpga-wave`)**:
+  - Strict **1024-sample ceiling (`MAX_ILA_SAMPLES = 1024`)**, optional pinless or physical GPIO input resolution, and signal source badges (`PIN GPIOx`, `VIRTUAL / FORCED`, `INTERNAL NET`).
+  - **Fill Screen** toggle (`Esc` to exit), classic black-and-green waveform rendering, analog step/linear & trace color context menus, auto-populated HDL code probes, inline `0`/`1` & `0`–`F` Force Constant dropdowns, HDL output evaluation for forced inputs, and incremental **`Run +Duration`** / **`Restart (t=0)`** simulation.
 
 ## Architecture
 
@@ -33,7 +32,7 @@ An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL)
 - Node.js & `npm`
 
 ### Build NSIS Installer (Windows)
-The Windows NSIS installer is configured in `ui/src-tauri/tauri.conf.json` with `"installMode": "both"` and `"allowDowngrades": true` so users can choose per-user or per-machine installation and browse to a custom installation directory:
+The Windows NSIS installer is configured in `ui/src-tauri/tauri.conf.json` with `"installMode": "both"`, `"allowDowngrades": true` (custom install path + per-user/per-machine), and `nsis/hooks.nsh` (uninstaller checkbox, unchecked by default, to optionally delete downloaded Yosys, GHDL, and PlatformIO toolchains):
 
 ```powershell
 npm --prefix ui run build

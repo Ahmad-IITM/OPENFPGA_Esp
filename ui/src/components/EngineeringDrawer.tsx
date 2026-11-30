@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AlertTriangle, CheckCircle2, Gauge, ShieldAlert } from "lucide-react";
-import type { DrcReport, StaReport, TargetMode } from "../types";
+import type { DiagnosticItem, DrcReport, StaReport, TargetMode } from "../types";
 
 export type BottomTab =
   | "tcl"
@@ -13,9 +13,12 @@ interface EngineeringDrawerProps {
   activeTab: BottomTab;
   onTabChange: (tab: BottomTab) => void;
   drc: DrcReport | null;
+  diagnostics?: DiagnosticItem[];
+  onJumpToDiagnostic?: (diag: DiagnosticItem) => void;
   sta: StaReport | null;
   logs: string[];
   targetMode: TargetMode;
+  height?: number;
   onTclCommand: (cmd: string) => void;
 }
 
@@ -23,9 +26,12 @@ export function EngineeringDrawer({
   activeTab,
   onTabChange,
   drc,
+  diagnostics = [],
+  onJumpToDiagnostic,
   sta,
   logs,
   targetMode,
+  height = 224,
   onTclCommand,
 }: EngineeringDrawerProps) {
   const [tclInput, setTclInput] = useState("");
@@ -33,8 +39,10 @@ export function EngineeringDrawer({
   const [showWarnings, setShowWarnings] = useState(true);
   const [showInfo, setShowInfo] = useState(true);
 
-  const errCount = drc?.errors.length ?? 0;
-  const warnCount = drc?.warnings.length ?? 0;
+  const errDiags = diagnostics.filter((d) => d.severity === "error");
+  const warnDiags = diagnostics.filter((d) => d.severity === "warning");
+  const errCount = diagnostics.length > 0 ? errDiags.length : (drc?.errors.length ?? 0);
+  const warnCount = diagnostics.length > 0 ? warnDiags.length : (drc?.warnings.length ?? 0);
 
   const submitTcl = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,7 +53,10 @@ export function EngineeringDrawer({
   };
 
   return (
-    <section className="flex h-56 shrink-0 flex-col border-t border-[#C8CDD2] bg-white">
+    <section
+      className="flex shrink-0 flex-col border-t border-[#C8CDD2] bg-white"
+      style={{ height: `${height}px` }}
+    >
       {/* Vivado-ordered Bottom Tabs */}
       <div className="flex h-7 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 select-none">
         <div className="flex items-center gap-1">
@@ -53,7 +64,7 @@ export function EngineeringDrawer({
             { id: "tcl" as const, label: "Tcl Console" },
             {
               id: "messages" as const,
-              label: `Messages${drc ? ` (${errCount} err, ${warnCount} warn)` : ""}`,
+              label: `Messages${drc || diagnostics.length > 0 ? ` (${errCount} err, ${warnCount} warn)` : ""}`,
             },
             { id: "log" as const, label: `Log (${logs.length})` },
             { id: "reports" as const, label: "Reports" },
@@ -155,41 +166,79 @@ export function EngineeringDrawer({
               </button>
             </div>
 
-            {!drc ? (
+            {!drc && diagnostics.length === 0 ? (
               <div className="text-xs text-[#5A626A]">
-                Click Validate XDC / DRC to inspect pin bindings and diagnostics.
+                Click Validate XDC / DRC, Elaborate, or Synth &amp; STA to inspect pin bindings and diagnostics.
               </div>
             ) : (
               <div className="space-y-2.5">
-                {showErrors && drc.errors.length > 0 && (
+                {showErrors && errDiags.length > 0 && (
                   <div className="space-y-1 rounded border border-[#C42B1C]/40 bg-[#FDECEA] p-2 text-xs text-[#C42B1C]">
                     <div className="flex items-center gap-1.5 font-semibold">
                       <ShieldAlert className="h-3.5 w-3.5" />
-                      Hard DRC Errors ({drc.errors.length})
+                      Errors ({errDiags.length})
                     </div>
-                    {drc.errors.map((err, i) => (
-                      <div key={i} className="font-mono text-[11px]">
-                        L{err.line} [{err.port_name}]: {JSON.stringify(err.kind)}
-                      </div>
-                    ))}
+                    {errDiags.map((diag, i) => {
+                      const clickable = Boolean(diag.file_path && diag.line);
+                      const base = diag.file_path?.split(/[\\/]/).pop();
+                      return (
+                        <button
+                          key={i}
+                          type="button"
+                          disabled={!clickable}
+                          onClick={() => clickable && onJumpToDiagnostic?.(diag)}
+                          className={`flex w-full items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left font-mono text-[11px] ${
+                            clickable
+                              ? "cursor-pointer hover:bg-[#FADBD8]"
+                              : "cursor-default"
+                          }`}
+                        >
+                          <span className="whitespace-normal break-words">{diag.message}</span>
+                          {clickable && (
+                            <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-[#C42B1C] underline">
+                              {base}:{diag.line}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
-                {showWarnings && drc.warnings.length > 0 && (
+                {showWarnings && warnDiags.length > 0 && (
                   <div className="space-y-1 rounded border border-[#B25E00]/40 bg-[#FFF4E5] p-2 text-xs text-[#B25E00]">
                     <div className="flex items-center gap-1.5 font-semibold">
                       <AlertTriangle className="h-3.5 w-3.5" />
-                      Warnings ({drc.warnings.length})
+                      Warnings ({warnDiags.length})
                     </div>
-                    {drc.warnings.map((warn, i) => (
-                      <div key={i} className="font-mono text-[11px]">
-                        L{warn.line} [{warn.port_name}]: {JSON.stringify(warn.kind)}
-                      </div>
-                    ))}
+                    {warnDiags.map((diag, i) => {
+                      const clickable = Boolean(diag.file_path && diag.line);
+                      const base = diag.file_path?.split(/[\\/]/).pop();
+                      return (
+                        <button
+                          key={i}
+                          type="button"
+                          disabled={!clickable}
+                          onClick={() => clickable && onJumpToDiagnostic?.(diag)}
+                          className={`flex w-full items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left font-mono text-[11px] ${
+                            clickable
+                              ? "cursor-pointer hover:bg-[#FDE8C8]"
+                              : "cursor-default"
+                          }`}
+                        >
+                          <span className="whitespace-normal break-words">{diag.message}</span>
+                          {clickable && (
+                            <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-[#B25E00] underline">
+                              {base}:{diag.line}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
-                {showInfo && (
+                {showInfo && drc && (
                   <>
                     {drc.errors.length === 0 && (
                       <div className="flex items-center gap-1.5 text-xs font-medium text-[#1A7F37]">

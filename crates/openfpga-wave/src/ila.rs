@@ -3,6 +3,10 @@ use openfpga_hw::DeviceTelemetryFrame;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+/// Strict maximum number of samples supported by the in-processor CXXRTL
+/// ring buffer and the VLA/HLA waveform engine.
+pub const MAX_ILA_SAMPLES: usize = 1024;
+
 /// Capture mode for [`IlaConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum IlaCaptureMode {
@@ -36,6 +40,19 @@ pub struct IlaConfig {
     pub capture_mode: IlaCaptureMode,
 }
 
+impl IlaConfig {
+    /// Return `sample_depth` clamped to `1..=MAX_ILA_SAMPLES` (`1..=1024`).
+    pub fn clamped_depth(&self) -> usize {
+        self.sample_depth.clamp(1, MAX_ILA_SAMPLES)
+    }
+
+    /// Return `pre_trigger_samples` clamped to `0..(clamped_depth() - 1)` (`0..=1023` at max depth).
+    pub fn clamped_trigger_index(&self) -> usize {
+        self.pre_trigger_samples
+            .min(self.clamped_depth().saturating_sub(1))
+    }
+}
+
 /// Current state of the ILA capture engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IlaStatus {
@@ -63,6 +80,7 @@ pub struct IlaCaptureBuffer {
     pre_buffer: VecDeque<DeviceTelemetryFrame>,
     captured: Vec<DeviceTelemetryFrame>,
     triggered: bool,
+    trigger_index: Option<usize>,
     prev_trigger_val: Option<u32>,
     last_waveform: Option<WaveformData>,
 }
@@ -93,15 +111,25 @@ impl IlaCaptureBuffer {
         }
     }
 
-    /// Arm the ILA trigger with `config`, clearing any prior capture.
-    pub fn arm(&mut self, config: IlaConfig) {
+    /// Arm the ILA trigger with `config`, clearing any prior capture and clamping
+    /// `sample_depth` to `1..=MAX_ILA_SAMPLES` and `pre_trigger_samples` to `0..(depth - 1)`.
+    pub fn arm(&mut self, mut config: IlaConfig) {
+        let clamped_depth = config.clamped_depth();
+        config.sample_depth = clamped_depth;
+        config.pre_trigger_samples = config.pre_trigger_samples.min(clamped_depth.saturating_sub(1));
         self.pre_buffer.clear();
         self.captured.clear();
         self.triggered = false;
+        self.trigger_index = None;
         self.prev_trigger_val = None;
         self.last_waveform = None;
         self.config = Some(config);
         self.status = IlaStatusDefault::Armed;
+    }
+
+    /// Return the 0-based trigger sample index within the captured buffer (`0..1023`), if triggered.
+    pub fn trigger_index(&self) -> Option<usize> {
+        self.trigger_index
     }
 
     /// Return the completed ILA capture as [`WaveformData`], if triggered and full.
@@ -119,8 +147,8 @@ impl IlaCaptureBuffer {
             return false;
         }
 
-        let depth = cfg.sample_depth.max(1);
-        let pre_cap = cfg.pre_trigger_samples.min(depth.saturating_sub(1));
+        let depth = cfg.clamped_depth();
+        let pre_cap = cfg.clamped_trigger_index();
         let cur_val = extract_signal_value(frame, &cfg.trigger_signal);
 
         if !self.triggered {
@@ -145,6 +173,7 @@ impl IlaCaptureBuffer {
 
             if fire {
                 self.triggered = true;
+                self.trigger_index = Some(self.pre_buffer.len());
                 self.captured.extend(self.pre_buffer.drain(..));
                 self.captured.push(*frame);
             } else {

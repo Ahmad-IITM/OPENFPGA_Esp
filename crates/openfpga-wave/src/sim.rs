@@ -25,20 +25,30 @@ fn build_oss_child_path(oss_root: &Path) -> Option<OsString> {
     env::join_paths(paths).ok()
 }
 
-fn find_tool(oss_root: &Path, exe_name: &str) -> Result<PathBuf, WaveError> {
-    let candidates = [
-        oss_root.join("bin").join(format!("{exe_name}.exe")),
-        oss_root.join("bin").join(exe_name),
-        oss_root.join(format!("{exe_name}.exe")),
-        oss_root.join(exe_name),
-    ];
-    for c in candidates {
-        if c.is_file() {
-            return Ok(c);
+fn find_tool(
+    oss_root: &Path,
+    extra_dirs: &[PathBuf],
+    exe_name: &str,
+) -> Result<PathBuf, WaveError> {
+    let mut search_roots: Vec<PathBuf> = extra_dirs.to_vec();
+    search_roots.push(oss_root.join("bin"));
+    search_roots.push(oss_root.to_path_buf());
+    if let Some(path_var) = env::var_os("PATH") {
+        search_roots.extend(env::split_paths(&path_var));
+    }
+
+    for dir in search_roots {
+        for candidate in [
+            dir.join(format!("{exe_name}.exe")),
+            dir.join(exe_name),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
     Err(WaveError::SimulationToolMissing(format!(
-        "{exe_name} not found under {}",
+        "{exe_name} not found under {} (or PATH)",
         oss_root.display()
     )))
 }
@@ -79,11 +89,11 @@ fn run_cmd(
     Ok((output.status.success(), combined))
 }
 
-/// Compile and run an HDL testbench using `iverilog`+`vvp` (Verilog/SV) or `ghdl` (VHDL).
-///
-/// Locates any `.vcd` file generated in the working directory and parses it into [`WaveformData`].
-pub fn run_testbench(
+/// Compile and run an HDL testbench using `iverilog`+`vvp` (Verilog/SV) or `ghdl` (VHDL),
+/// searching `extra_tool_dirs` and `PATH` in addition to `oss_root`.
+pub fn run_testbench_with_tools(
     oss_root: &Path,
+    extra_tool_dirs: &[PathBuf],
     design_src: &str,
     tb_src: &str,
     file_ext: &str,
@@ -106,7 +116,7 @@ pub fn run_testbench(
         fs::write(&design_path, design_src)?;
         fs::write(&tb_path, tb_src)?;
 
-        let ghdl = find_tool(oss_root, "ghdl")?;
+        let ghdl = find_tool(oss_root, extra_tool_dirs, "ghdl")?;
         let (ok_a1, log_a1) = run_cmd(&ghdl, &["-a", "design.vhd"], &work_dir, oss_root)?;
         full_log.push_str(&log_a1);
         if !ok_a1 {
@@ -152,8 +162,8 @@ pub fn run_testbench(
         fs::write(work_dir.join(&design_file), design_src)?;
         fs::write(work_dir.join(&tb_file), tb_src)?;
 
-        let iverilog = find_tool(oss_root, "iverilog")?;
-        let vvp = find_tool(oss_root, "vvp")?;
+        let iverilog = find_tool(oss_root, extra_tool_dirs, "iverilog")?;
+        let vvp = find_tool(oss_root, extra_tool_dirs, "vvp")?;
 
         let (ok_comp, log_comp) = run_cmd(
             &iverilog,
@@ -204,4 +214,17 @@ pub fn run_testbench(
         log: full_log,
         waveform,
     })
+}
+
+/// Compile and run an HDL testbench using `iverilog`+`vvp` (Verilog/SV) or `ghdl` (VHDL).
+///
+/// Locates any `.vcd` file generated in the working directory and parses it into [`WaveformData`].
+pub fn run_testbench(
+    oss_root: &Path,
+    design_src: &str,
+    tb_src: &str,
+    file_ext: &str,
+    top_tb: &str,
+) -> Result<SimulationResult, WaveError> {
+    run_testbench_with_tools(oss_root, &[], design_src, tb_src, file_ext, top_tb)
 }

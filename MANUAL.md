@@ -60,17 +60,18 @@ flowchart LR
 
 ## 2. Installation & Toolchain Setup
 
-### 2.1 Installing OpenFPGA-ESP (Windows NSIS)
+### 2.1 Installing & Uninstalling OpenFPGA-ESP (Windows NSIS)
 1. Download `OpenFPGA-ESP_0.1.0-alpha.1_x64-setup.exe` from the GitHub Releases page.
 2. Run the installer:
    - Choose **Install for anyone using this computer** or **Install just for me** (`installMode: both`).
    - Click **Browse...** to select any custom installation folder (e.g., `D:\Tools\OpenFPGA-ESP`).
-3. Launch **OpenFPGA-ESP** from the Start Menu or Desktop shortcut.
+3. **Uninstalling:** The uninstaller includes an optional **"Delete downloaded Yosys, GHDL, and PlatformIO toolchain files"** checkbox (unchecked by default) so your downloaded toolchains are preserved unless you explicitly choose to remove them.
+4. Launch **OpenFPGA-ESP** from the Start Menu or Desktop shortcut.
 
-### 2.2 Installing Yosys / OSS CAD Suite
+### 2.2 Installing Yosys / OSS CAD Suite & GHDL (VHDL)
 1. Click **Install / Import Toolchain** in the Start Page or Top Bar (`Wrench` icon).
-2. Either **Import Offline Archive** (`.zip` / `.tar.xz` of OSS CAD Suite) or download the toolchain bundle.
-3. Once verified, the top bar pill turns green: **`Yosys Ready`**.
+2. Either **Import Offline Archive** (`.zip` / `.tgz` of OSS CAD Suite) or download the toolchain bundle until the pill turns green (**`Yosys Ready`**).
+3. For **VHDL (`.vhd` / `.vhdl`)** elaboration, synthesis, and simulation, use the **VHDL Support (GHDL Standalone CLI)** section inside the same modal (`latest` or a custom `.zip` URL) and click **Install GHDL**.
 
 ### 2.3 Isolated Python & PlatformIO (`pio`) Setup
 When flashing an ESP32-S3 or ESP32-S2, OpenFPGA-ESP resolves `pio.exe` automatically across:
@@ -111,8 +112,8 @@ The IDE follows a **Vivado 2022.2** 4-pane layout:
 - **Top Status Bar:** Project menu, Toolchain status, Target mode (`ESP32 HIL` vs `Real FPGA`), COM port scanner + refresh, ESP model selector (`ESP32-S3 DevKit` / `ESP32-S2 DevKit`), `Mock` toggle, `Connect`, `Flash ESP32`, `Virtual Board`, and Layout presets.
 - **Flow Navigator (Left):** One-click access to Project creation, Behavioral Simulation, RTL Elaboration, Synthesis & STA, Virtual Board, ILA/VLA Debug, and JTAG Programming.
 - **Sources & Properties (Left-Center):** Manage Design, Constraint (`.xdc`), and Simulation sources; right-click any source for context actions.
-- **Center Workspace:** Tabbed view for HDL Editor, Testbench Editor, XDC Editor, Interactive RTL Schematic, 4-Pane Waveform/ILA Dashboard, and Project Summary.
-- **Engineering Drawer (Bottom):** Tcl Console, DRC/STA Messages, Timestamped Logs, Reports, and Design Runs.
+- **Center Workspace:** Tabbed view for the syntax-highlighted Vivado-style Code Editor (`.vhd`, `.v`, `.sv`, `.xdc` with inline error/warning line highlights), Interactive RTL Schematic, 4-Pane Waveform/ILA Dashboard (with **Fill Screen** mode and drag-resizable panes), and Project Summary. Use **Layout Selector -> Reset Layout** in the top bar anytime to restore default pane sizes.
+- **Engineering Drawer (Bottom):** Tcl Console, clickable **Messages** (click any `file:line` badge to jump straight to that line in the editor), Timestamped Logs, Reports, and Design Runs.
 
 ---
 
@@ -212,26 +213,23 @@ flowchart LR
     POST --> W["Waveform Viewer (T & C Markers)"]
 ```
 
-### 7.1 Waveform Viewer & Markers
-- **Signal Table (Left):** Shows Signal name, Bit Width (`W`), active **Force** badge (`CLK 10`, `CONST 1`, `PULSE`, `PAT`), per-signal **Radix** (`HEX | DEC | BIN | UNSIGNED`), **Value @ Cursor (`@ C`)**, and **Value @ Trigger (`@ T`)**.
-- **Waveform Canvas (Right):**
-  - **Orange Dashed Line (`T`):** Trigger position.
-  - **Blue Solid Line (`C`):** Click anywhere on the waveform canvas to move the cursor and read exact `Sample #`, `Time`, and `Δt` from trigger.
-  - Use **Zoom In / Out / Fit**, **Jump T**, **Jump C**, and **Probes** to customize visible signals.
+### 7.1 Waveform Viewer, Fill Screen & Markers
+- **Auto-Populated Code Probes & Source Badges:** All ports and internal signals from your HDL file are loaded automatically with source badges (`PIN GPIOx`, `VIRTUAL / FORCED`, or `INTERNAL NET`).
+- **Signal Table (Left):** Shows Signal name, Bit Width (`W`), Source badge, inline **Force** dropdown (`0`/`1` or `0`–`F`), per-signal **Radix** (`HEX | SDEC | BIN | UNS | ASC`), **Value @ Cursor (`@ C`)**, and **Value @ Trigger (`@ T`)**.
+- **Black & Green Waveform Canvas (Right):**
+  - **Red Dashed Line (`T`):** Trigger position.
+  - **Cyan Solid Line (`C`):** Click anywhere on the waveform canvas to move the cursor and read exact `Sample #`, `Time`, and `Δt` from trigger.
+  - Right-click any trace on the canvas for **Waveform Style** (`Digital Step`, `Analog Step`, `Analog Linear`), **Radix**, **Trace Color Accent** (`Green`, `Cyan`, `Amber`, `Magenta`), and quick trigger/zoom actions.
+  - Click **Fill Screen** (`Esc` to exit) to expand the waveform viewer across the entire window.
 
-### 7.2 Forcing Constants, Clocks, Pulses & Patterns
-Right-click any signal row in the Waveform Viewer (or open the **Forces / Stimulus** tab and click **+ Add Force**):
-- **Force Constant...**: Drive a signal to a static `BIN`, `HEX`, `DEC`, or `UNSIGNED` value with automatic bit-width truncation preview and optional start/duration window.
-- **Force Clock...**: Drive a periodic square wave with configurable **Period**, **Duty Cycle (%)**, **Initial Level (`0`/`1`)**, **Phase Delay**, and optional **Stop Time** (live MHz + High/Low width readout).
-- **Force Pulse / Pattern...**: Drive a single timed pulse or a repeating/one-shot sequence of values at a given step period.
-- **Release Force / Release All Forces**: Remove overrides individually or all at once.
-- Click **Simulate Forces** (or **Apply & Simulate Forces**) to generate and display the resulting waveform immediately.
+### 7.2 Incremental Simulation (`Run +Duration`), `Restart (t=0)` & Forces
+- **Inline & Modal Forces:** Use the inline **Force** dropdown (`0`/`1` or `0`–`F`) or right-click any signal row for **Force Constant**, **Force Clock**, **Force Pulse / Pattern**, **Input Source Mode (HIL)**, and **Release Force**.
+- **HDL Output Evaluation:** When forcing inputs (such as `a` and `b`), combinational HDL outputs (such as `c <= a and b;` or `assign c = a & b;`) are automatically evaluated and plotted.
+- **Incremental Runs:** Click **`Run +<duration>`** to advance the simulation ahead of the previous waveform, or click **`Restart (t=0)`** to clear and start fresh from `0`.
 
-### 7.3 Bottom 4-Tab ILA Dashboard
-- **Trigger Setup - hw_ila_0:** Choose Trigger Probe, Operator (`Rising Edge`, `Falling Edge`, `Any Edge`, `==`, `!=`, `>=`, `<=`), Radix, Compare Value, and click **Run Trigger** (arms hardware ILA) or **Run Trigger Immediate** (captures immediately).
-- **Settings - hw_ila_0:** Configure Capture Mode (`BASIC` / `IMMEDIATE`), Sample Depth (`128`–`8192`), **Trigger Position (`0%`–`100%`)** slider with live pre/post sample counts, Timescale (`1fs`–`1ms`), Default Period, and Capture Duration.
-- **Status - hw_ila_0:** Displays core state (`Idle`, `Armed`, `Triggered`, `No Capture`), active hardware target, sample count, trigger index, and data source.
-- **Forces / Stimulus:** Table of all active forces with one-click **Release** and **Simulate Forces**.
+### 7.3 Unified VLA / HLA & Bottom Resizable Control Deck (`hw_ila_0`)
+- **VLA vs HLA (1–1024 Samples):** **VLA** runs in software anytime; **HLA** unlocks automatically when an ESP32-S3 or ESP32-S2 is detected, capturing `64`–`1024` samples (`MAX_ILA_SAMPLES = 1024`, trigger index `0..1023`) from the ESP32 CXXRTL ring buffer.
+- **Resizable Split Deck:** Drag the splitters between **`Trigger Setup - hw_ila_0`**, **`Settings - hw_ila_0`**, and **`Status - hw_ila_0`** (or collapse/expand each pane), or switch to **`Forces / Stimulus`** to manage active drivers.
 
 ---
 

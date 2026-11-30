@@ -11,12 +11,17 @@ interface ToolchainModalProps {
   pioStatus: PioStatus | null;
   pioBusy: boolean;
   pioError: string | null;
+  ghdlPath: string | null;
+  ghdlBusy: boolean;
+  ghdlError: string | null;
   onClose: () => void;
   onInstallUrl: (url: string) => void;
   onImportOffline: (archivePath: string) => void;
   onRefreshPio: () => void;
   onInstallPio: () => void;
   onInstallPythonAndPio: (pythonVersion: string, cleanReinstall?: boolean) => void;
+  onRefreshGhdl: () => void;
+  onInstallGhdl: (url: string) => void;
 }
 
 const DEFAULT_OSS_URL =
@@ -31,15 +36,21 @@ export function ToolchainModal({
   pioStatus,
   pioBusy,
   pioError,
+  ghdlPath,
+  ghdlBusy,
+  ghdlError,
   onClose,
   onInstallUrl,
   onImportOffline,
   onRefreshPio,
   onInstallPio,
   onInstallPythonAndPio,
+  onRefreshGhdl,
+  onInstallGhdl,
 }: ToolchainModalProps) {
   const [url, setUrl] = useState(DEFAULT_OSS_URL);
   const [archivePath, setArchivePath] = useState("");
+  const [ghdlUrl, setGhdlUrl] = useState("latest");
   const [pythonVersion, setPythonVersion] = useState("3.12.8");
 
   if (!open) return null;
@@ -143,6 +154,63 @@ export function ToolchainModal({
               {error}
             </div>
           )}
+
+          {/* GHDL VHDL Frontend Downloader */}
+          <div className="space-y-2 border-t border-[#C8CDD2] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-[#1E1E1E]">
+                VHDL Support (GHDL Standalone CLI)
+              </span>
+              <button
+                type="button"
+                disabled={ghdlBusy}
+                onClick={onRefreshGhdl}
+                className="flex items-center gap-1 rounded border border-[#C8CDD2] bg-[#F0F0F0] px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] hover:bg-[#E6E8EB] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${ghdlBusy ? "animate-spin" : ""}`}
+                />
+                Refresh
+              </button>
+            </div>
+
+            {ghdlPath ? (
+              <div className="rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+                GHDL Ready: {ghdlPath}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="rounded border border-[#B25E00]/40 bg-[#FFF4E5] px-2.5 py-1.5 text-[11px] font-medium text-[#B25E00]">
+                  GHDL Not Installed (required for .vhd / .vhdl elaboration &amp; synthesis)
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={ghdlUrl}
+                    onChange={(e) => setGhdlUrl(e.target.value)}
+                    disabled={ghdlBusy}
+                    placeholder="latest or direct GHDL Windows .zip URL"
+                    className="flex-1 rounded border border-[#C8CDD2] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={ghdlBusy}
+                    onClick={() => onInstallGhdl(ghdlUrl.trim() || "latest")}
+                    className="flex items-center gap-1.5 rounded border border-[#0066B8] bg-[#0066B8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#005599] disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {ghdlBusy ? "Installing..." : "Install GHDL"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {ghdlError && (
+              <div className="rounded border border-[#C42B1C]/40 bg-[#FDECEA] p-2.5 font-mono text-[11px] text-[#C42B1C]">
+                {ghdlError}
+              </div>
+            )}
+          </div>
 
           {/* ESP32-S3 Hardware Toolchain (PlatformIO CLI) */}
           <div className="space-y-2 border-t border-[#C8CDD2] pt-3">

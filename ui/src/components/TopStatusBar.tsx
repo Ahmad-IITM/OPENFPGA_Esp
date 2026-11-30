@@ -35,6 +35,7 @@ interface TopStatusBarProps {
   onChangeTargetMode: (mode: TargetMode) => void;
   layoutPreset: LayoutPreset;
   onChangeLayoutPreset: (preset: LayoutPreset) => void;
+  onResetLayout: () => void;
   quickCommands: QuickAccessItem[];
   toolchainStatus: ToolchainStatus;
   onOpenToolchainModal: () => void;
@@ -66,6 +67,7 @@ export function TopStatusBar({
   onChangeTargetMode,
   layoutPreset,
   onChangeLayoutPreset,
+  onResetLayout,
   quickCommands,
   toolchainStatus,
   onOpenToolchainModal,
@@ -308,9 +310,13 @@ export function TopStatusBar({
             <LayoutTemplate className="h-3 w-3 text-[#5A626A]" />
             <select
               value={layoutPreset}
-              onChange={(e) =>
-                onChangeLayoutPreset(e.target.value as LayoutPreset)
-              }
+              onChange={(e) => {
+                if (e.target.value === "__reset__") {
+                  onResetLayout();
+                  return;
+                }
+                onChangeLayoutPreset(e.target.value as LayoutPreset);
+              }}
               title="Vivado Layout Selector"
               className="bg-transparent text-[11px] text-[#1E1E1E] focus:outline-none"
             >
@@ -318,6 +324,7 @@ export function TopStatusBar({
               <option value="simulation">Simulation</option>
               <option value="rtl_analysis">RTL Analysis</option>
               <option value="hardware_debug">Hardware Debug</option>
+              <option value="__reset__">Reset Layout</option>
             </select>
           </div>
         </div>

@@ -54,3 +54,26 @@ pub fn resolve_yosys_path(managed_root: &Path) -> Option<PathBuf> {
 
     YosysRunner::default().locate_yosys().ok()
 }
+
+/// Resolve `ghdl.exe` (or `ghdl`), checking the managed `toolchains/ghdl` directory,
+/// `toolchains/oss-cad-suite/bin`, `OSS_CAD_SUITE_PATH`, and system `PATH`.
+pub fn resolve_ghdl_path(managed_root: &Path) -> Option<PathBuf> {
+    let ghdl_root = managed_root.join("ghdl");
+    for bin_name in ["ghdl.exe", "ghdl"] {
+        let direct = ghdl_root.join("bin").join(bin_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Ok(entries) = std::fs::read_dir(&ghdl_root) {
+            for entry in entries.flatten() {
+                let sub = entry.path().join("bin").join(bin_name);
+                if sub.is_file() {
+                    return Some(sub);
+                }
+            }
+        }
+    }
+
+    let yosys_exe = resolve_yosys_path(managed_root);
+    YosysRunner::default().locate_ghdl(yosys_exe.as_deref())
+}

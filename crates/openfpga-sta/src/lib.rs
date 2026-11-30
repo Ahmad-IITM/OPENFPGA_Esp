@@ -1,12 +1,14 @@
 //! XC7 utilization, native Windows Yosys runner, RTL elaboration, and educational `petgraph` STA engine.
 
 pub mod cxxrtl;
+pub mod diagnostics;
 pub mod netlist;
 pub mod rtl;
 pub mod timing;
 pub mod yosys;
 
 pub use cxxrtl::generate_pin_map_header;
+pub use diagnostics::{parse_tool_diagnostics, DiagnosticItem, DiagnosticSeverity};
 
 pub use netlist::{
     compute_utilization, parse_yosys_json, select_module, NetBit, NetlistError, UtilizationReport,

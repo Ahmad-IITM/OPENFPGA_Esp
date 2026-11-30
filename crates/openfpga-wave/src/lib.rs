@@ -7,11 +7,12 @@ pub mod vcd;
 
 pub use ila::{
     extract_signal_value, IlaCaptureBuffer, IlaCaptureMode, IlaConfig, IlaStatus,
-    IlaTriggerCondition, VlaControlState,
+    IlaTriggerCondition, VlaControlState, MAX_ILA_SAMPLES,
 };
-pub use sim::{run_testbench, SimulationResult};
+pub use sim::{run_testbench, run_testbench_with_tools, SimulationResult};
 pub use stimulus::{
-    generate_forced_stimulus_vcd, ForceRadix, ForceSpec, SignalForce, SimulationConfig,
+    evaluate_hdl_outputs_for_forces, generate_forced_stimulus_vcd, ForceRadix, ForceSpec,
+    SignalForce, SimulationConfig,
 };
 pub use vcd::{parse_vcd, WaveError, WaveRadix, WaveSignal, WaveformData};
 
@@ -157,6 +158,126 @@ b1010 "
         assert_eq!(wf.signals[0].transitions[1], (5, "1".to_string()));
         assert_eq!(wf.signals[0].transitions[2], (10, "0".to_string()));
         assert_eq!(wf.signals[1].transitions, vec![(0, "10".to_string())]);
+    }
+
+    #[test]
+    fn forced_inputs_evaluate_vhdl_and_verilog_outputs() {
+        let cfg = SimulationConfig {
+            timescale: "1ns".to_string(),
+            default_period: 10,
+            duration: 20,
+            forces: vec![
+                SignalForce {
+                    signal: "a".to_string(),
+                    width: 1,
+                    spec: ForceSpec::Constant {
+                        value: "1".to_string(),
+                        radix: ForceRadix::Bin,
+                        start_time: None,
+                        duration: None,
+                    },
+                },
+                SignalForce {
+                    signal: "b".to_string(),
+                    width: 1,
+                    spec: ForceSpec::Pulse {
+                        initial_level: 0,
+                        pulse_level: 1,
+                        start_time: 10,
+                        width: 10,
+                    },
+                },
+            ],
+        };
+        let mut wf = generate_forced_stimulus_vcd(&cfg);
+        evaluate_hdl_outputs_for_forces(
+            &mut wf,
+            "architecture dataflow of my_counter is\nbegin\n  c <= a and b;\nend architecture;",
+            "vhd",
+        );
+        let out_c = wf.signals.iter().find(|s| s.name == "c").expect("c output should be computed");
+        assert_eq!(
+            out_c.transitions,
+            vec![
+                (0, "0".to_string()),
+                (10, "1".to_string()),
+                (20, "0".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn ila_clamps_to_1024_samples_and_unwraps_ring_buffer_in_order() {
+        assert_eq!(MAX_ILA_SAMPLES, 1024);
+
+        let oversized_cfg = IlaConfig {
+            probe_signals: vec!["ld[0]".to_string(), "sim_cycles".to_string()],
+            trigger_signal: "ld[0]".to_string(),
+            condition: IlaTriggerCondition::RisingEdge,
+            sample_depth: 4096, // exceeds 1024 ceiling
+            pre_trigger_samples: 2048,
+            capture_mode: IlaCaptureMode::Basic,
+        };
+        assert_eq!(oversized_cfg.clamped_depth(), 1024);
+        assert_eq!(oversized_cfg.clamped_trigger_index(), 1023);
+
+        // Verify ring-buffer unwrap ordering with pre-trigger wraparound
+        let mut buf = IlaCaptureBuffer::new();
+        buf.arm(IlaConfig {
+            probe_signals: vec!["ld[0]".to_string()],
+            trigger_signal: "ld[0]".to_string(),
+            condition: IlaTriggerCondition::RisingEdge,
+            sample_depth: 6,
+            pre_trigger_samples: 3,
+            capture_mode: IlaCaptureMode::Basic,
+        });
+
+        // Push 5 pre-trigger frames (outputs_mask=0) so the 3-slot pre_buffer wraps around
+        for i in 0..5u16 {
+            assert!(!buf.push_sample(&DeviceTelemetryFrame {
+                seq: i,
+                outputs_mask: 0,
+                physical_inputs_mask: 0,
+                sim_cycles: i as u64,
+                status_flags: 1,
+            }));
+        }
+        // Frame 5 triggers rising edge on ld[0]
+        assert!(!buf.push_sample(&DeviceTelemetryFrame {
+            seq: 5,
+            outputs_mask: 1,
+            physical_inputs_mask: 0,
+            sim_cycles: 5,
+            status_flags: 1,
+        }));
+        assert_eq!(buf.trigger_index(), Some(3));
+        // Frame 6 (still post-trigger)
+        assert!(!buf.push_sample(&DeviceTelemetryFrame {
+            seq: 6,
+            outputs_mask: 1,
+            physical_inputs_mask: 0,
+            sim_cycles: 6,
+            status_flags: 1,
+        }));
+        // Frame 7 completes depth=6
+        assert!(buf.push_sample(&DeviceTelemetryFrame {
+            seq: 7,
+            outputs_mask: 0,
+            physical_inputs_mask: 0,
+            sim_cycles: 7,
+            status_flags: 1,
+        }));
+
+        let wf = buf.take_waveform().expect("capture should complete");
+        assert_eq!(wf.end_time, 5); // 6 samples: t=0..5
+        assert_eq!(
+            wf.signals[0].transitions,
+            vec![
+                (0, "0".to_string()),
+                (3, "1".to_string()),
+                (5, "0".to_string()),
+            ]
+        );
     }
 
     #[test]

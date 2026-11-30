@@ -41,6 +41,7 @@ export type FlowAction =
   | "validate-xdc";
 
 interface FlowNavigatorProps {
+  width?: number;
   activeAction: FlowAction | null;
   simBusy: boolean;
   elaborateBusy: boolean;
@@ -65,6 +66,7 @@ interface SectionConfig {
 }
 
 export function FlowNavigator({
+  width = 208,
   activeAction,
   simBusy,
   elaborateBusy,
@@ -174,7 +176,10 @@ export function FlowNavigator({
   ];
 
   return (
-    <aside className="flex w-52 shrink-0 flex-col border-r border-[#C8CDD2] bg-[#F5F6F7] select-none">
+    <aside
+      className="flex shrink-0 flex-col border-r border-[#C8CDD2] bg-[#F5F6F7] select-none"
+      style={{ width: `${width}px` }}
+    >
       <div className="flex h-7 items-center border-b border-[#C8CDD2] bg-[#E6E8EB] px-2.5 text-[11px] font-semibold tracking-wide text-[#1E1E1E]">
         Flow Navigator
       </div>

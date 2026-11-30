@@ -5,12 +5,13 @@ pub mod offline;
 pub mod paths;
 
 pub use downloader::{
-    download_and_install_oss_cad_suite, download_binary_file, ToolchainError, ToolchainProgress,
-    ToolchainStage,
+    download_and_install_ghdl, download_and_install_oss_cad_suite, download_binary_file,
+    ToolchainError, ToolchainProgress, ToolchainStage,
 };
 pub use offline::import_offline_archive;
 pub use paths::{
-    check_oss_cad_suite, default_managed_root, resolve_yosys_path, ToolchainStatus,
+    check_oss_cad_suite, default_managed_root, resolve_ghdl_path, resolve_yosys_path,
+    ToolchainStatus,
 };
 
 #[cfg(test)]

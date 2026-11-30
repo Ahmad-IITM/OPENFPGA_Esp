@@ -35,6 +35,17 @@ export interface ClockConstraint {
   frequency_mhz: number;
 }
 
+export type DiagnosticSeverity = "error" | "warning" | "info";
+
+export interface DiagnosticItem {
+  severity: DiagnosticSeverity;
+  message: string;
+  file_path?: string | null;
+  line?: number | null;
+  column?: number | null;
+  code?: string | null;
+}
+
 export interface DrcReport {
   bindings: ResolvedBinding[];
   auto_telemetry_outputs: Array<{
@@ -163,6 +174,10 @@ export interface SimulationResult {
   log: string;
   waveform: WaveformData | null;
 }
+
+export const MAX_ILA_SAMPLES = 1024;
+
+export type AnalyzerMode = "VLA" | "HLA";
 
 export type IlaCaptureMode = "Basic" | "Immediate";
 

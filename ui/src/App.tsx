@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Check, FilePlus, GitBranch, Play, PlayCircle, Save } from "lucide-react";
 import { AddSourceModal, type SourceCategory } from "./components/AddSourceModal";
+import { CodeEditor, type JumpRequest } from "./components/CodeEditor";
 import {
   EngineeringDrawer,
   type BottomTab,
@@ -12,6 +13,11 @@ import { FlowNavigator, type FlowAction } from "./components/FlowNavigator";
 import { ProjectModal } from "./components/ProjectModal";
 import { ProjectSummary } from "./components/ProjectSummary";
 import { RealFpgaModal } from "./components/RealFpgaModal";
+import {
+  ResizeSplitter,
+  resetAllPersistedLayouts,
+  usePersistedSize,
+} from "./components/ResizeSplitter";
 import { RtlSchematicView } from "./components/RtlSchematicView";
 import { SourcesTree } from "./components/SourcesTree";
 import { StartPage } from "./components/StartPage";
@@ -19,12 +25,16 @@ import { ToolchainModal } from "./components/ToolchainModal";
 import { TopStatusBar, type QuickAccessItem } from "./components/TopStatusBar";
 import { VivadoContextMenu } from "./components/VivadoContextMenu";
 import { WaveformIlaView } from "./components/WaveformIlaView";
+import { drcToDiagnostics, parseToolDiagnostics } from "./utils/diagnostics";
+import { extractHdlProbes } from "./utils/hdlProbes";
+import { mergeWaveformsSequential } from "./utils/waveformMerge";
 import {
   DEFAULT_HDL,
   DEFAULT_TB,
   DEFAULT_XDC,
   type DetectedSerialPort,
   type DeviceTelemetryFrame,
+  type DiagnosticItem,
   type DrcReport,
   type EspModelId,
   type FpgaDetectResult,
@@ -79,6 +89,9 @@ export function App() {
   const [pioStatus, setPioStatus] = useState<PioStatus | null>(null);
   const [pioBusy, setPioBusy] = useState(false);
   const [pioError, setPioError] = useState<string | null>(null);
+  const [ghdlPath, setGhdlPath] = useState<string | null>(null);
+  const [ghdlBusy, setGhdlBusy] = useState(false);
+  const [ghdlError, setGhdlError] = useState<string | null>(null);
 
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [projectModalTab, setProjectModalTab] = useState<"create" | "open">("create");
@@ -160,6 +173,11 @@ export function App() {
   ]);
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const [toolDiagnostics, setToolDiagnostics] = useState<DiagnosticItem[]>([]);
+  const [jumpRequest, setJumpRequest] = useState<JumpRequest | null>(null);
+  const [flowWidth, setFlowWidth] = usePersistedSize("flow_w", 208, 150, 340);
+  const [sourcesWidth, setSourcesWidth] = usePersistedSize("sources_w", 224, 160, 380);
+  const [drawerHeight, setDrawerHeight] = usePersistedSize("drawer_h", 224, 110, 440);
   const [simBusy, setSimBusy] = useState(false);
   const [synthBusy, setSynthBusy] = useState(false);
   const [elaborateBusy, setElaborateBusy] = useState(false);
@@ -300,6 +318,9 @@ export function App() {
       .catch(() => {});
     invoke<PioStatus>("check_pio_toolchain")
       .then(setPioStatus)
+      .catch(() => {});
+    invoke<string | null>("check_ghdl_toolchain")
+      .then(setGhdlPath)
       .catch(() => {});
     refreshPorts();
 
@@ -747,6 +768,8 @@ export function App() {
       const wave = await invoke<WaveformData>("run_immediate_ila_capture", {
         config,
         simConfig,
+        hdlSource: hdlText,
+        fileExt,
       });
       setWaveform(wave);
       setWaveformSource("ila");
@@ -767,12 +790,16 @@ export function App() {
     setActionError(null);
     setSimBusy(true);
     try {
-      const wave = await invoke<WaveformData>("simulate_forced_stimulus", { config });
-      setWaveform(wave);
+      const wave = await invoke<WaveformData>("simulate_forced_stimulus", {
+        config,
+        hdlSource: hdlText,
+        fileExt,
+      });
+      setWaveform((prev) => mergeWaveformsSequential(prev, wave));
       setWaveformSource("stimulus");
       setCenterTab("waveform");
       appendLog(
-        `[STIMULUS] Generated forced waveform (${config.forces.length} active force(s), duration ${config.duration}${config.timescale})`
+        `[STIMULUS] Advanced simulation +${config.duration}${config.timescale} (${config.forces.length} active force(s))`
       );
     } catch (err) {
       setActionError(String(err));
@@ -780,6 +807,13 @@ export function App() {
     } finally {
       setSimBusy(false);
     }
+  };
+
+  const handleResetWaveform = () => {
+    setWaveform(null);
+    setWaveformSource(null);
+    setIlaStatus("Idle");
+    appendLog("[STIMULUS] Reset simulation waveform to t = 0.");
   };
 
   const handleForceVlaInputs = async (nextMask: number, clockControl: number = 0) => {
@@ -798,6 +832,7 @@ export function App() {
 
   const handleElaborate = async () => {
     setActionError(null);
+    setToolDiagnostics([]);
     setElaborateBusy(true);
     setCenterTab("schematic");
     try {
@@ -811,8 +846,24 @@ export function App() {
         `elaborate_rtl: ${graph.module_name} (${graph.ports.length} ports, ${graph.cells.length} cells)`
       );
     } catch (err) {
-      setActionError(String(err));
-      appendLog(`[ERROR] elaborate_rtl: ${String(err)}`);
+      const msg = String(err);
+      setActionError(msg);
+      const parsed = parseToolDiagnostics(msg, activeDesignFile);
+      setToolDiagnostics(
+        parsed.length > 0
+          ? parsed
+          : [
+              {
+                severity: "error",
+                message: msg,
+                file_path: activeDesignFile || null,
+                line: null,
+                code: "ELAB",
+              },
+            ]
+      );
+      setBottomTab("messages");
+      appendLog(`[ERROR] elaborate_rtl: ${msg}`);
     } finally {
       setElaborateBusy(false);
     }
@@ -820,6 +871,7 @@ export function App() {
 
   const handleSynthAndSta = async () => {
     setActionError(null);
+    setToolDiagnostics([]);
     setSynthBusy(true);
     try {
       const report = await invoke<StaReport>("run_synthesis_and_sta", {
@@ -834,11 +886,64 @@ export function App() {
         `synth_xilinx + STA: LUT=${report.utilization.total_luts}, FF=${report.utilization.ffs}, WNS=${report.wns_ns.toFixed(3)}ns`
       );
     } catch (err) {
-      setActionError(String(err));
-      appendLog(`[ERROR] synth_xilinx: ${String(err)}`);
+      const msg = String(err);
+      setActionError(msg);
+      const parsed = parseToolDiagnostics(msg, activeDesignFile);
+      setToolDiagnostics(
+        parsed.length > 0
+          ? parsed
+          : [
+              {
+                severity: "error",
+                message: msg,
+                file_path: activeDesignFile || null,
+                line: null,
+                code: "SYNTH",
+              },
+            ]
+      );
+      setBottomTab("messages");
+      appendLog(`[ERROR] synth_xilinx: ${msg}`);
     } finally {
       setSynthBusy(false);
     }
+  };
+
+  const allDiagnostics: DiagnosticItem[] = [
+    ...drcToDiagnostics(drc, activeXdcFile),
+    ...toolDiagnostics,
+  ];
+
+  const diagnosticsForFile = (filePath: string): DiagnosticItem[] => {
+    const base = filePath.split(/[\\/]/).pop();
+    return allDiagnostics.filter((d) => {
+      if (!d.file_path) return false;
+      const dBase = d.file_path.split(/[\\/]/).pop();
+      return d.file_path === filePath || (base && dBase === base);
+    });
+  };
+
+  const handleJumpToDiagnostic = (diag: DiagnosticItem) => {
+    if (!diag.file_path || !diag.line) return;
+    const targetBase = diag.file_path.split(/[\\/]/).pop();
+    const matchIn = (list: string[]) =>
+      list.find((f) => f === diag.file_path || f.split(/[\\/]/).pop() === targetBase);
+
+    const dMatch = matchIn(designSources);
+    const sMatch = matchIn(simSources);
+    const xMatch = matchIn(constraints);
+
+    if (dMatch) {
+      setActiveDesignFile(dMatch);
+      setCenterTab("hdl");
+    } else if (sMatch) {
+      setActiveSimFile(sMatch);
+      setCenterTab("tb");
+    } else if (xMatch) {
+      setActiveXdcFile(xMatch);
+      setCenterTab("xdc");
+    }
+    setJumpRequest({ line: diag.line, column: diag.column ?? 1, nonce: Date.now() });
   };
 
   const handleConnect = async () => {
@@ -1164,6 +1269,35 @@ export function App() {
     }
   };
 
+  const handleRefreshGhdl = async () => {
+    setGhdlBusy(true);
+    setGhdlError(null);
+    try {
+      const path = await invoke<string | null>("check_ghdl_toolchain");
+      setGhdlPath(path);
+    } catch (err) {
+      setGhdlError(String(err));
+    } finally {
+      setGhdlBusy(false);
+    }
+  };
+
+  const handleInstallGhdl = async (url: string) => {
+    setGhdlBusy(true);
+    setGhdlError(null);
+    setBottomTab("tcl");
+    try {
+      const path = await invoke<string>("install_ghdl_from_url", { url });
+      setGhdlPath(path);
+      appendLog(`[GHDL] Installed GHDL for VHDL support at ${path}`);
+    } catch (err) {
+      setGhdlError(String(err));
+      appendLog(`[ERROR] GHDL install: ${String(err)}`);
+    } finally {
+      setGhdlBusy(false);
+    }
+  };
+
   return (
     <>
       {showStartPage ? (
@@ -1203,6 +1337,11 @@ export function App() {
             onChangeTargetMode={handleChangeTargetMode}
             layoutPreset={layoutPreset}
             onChangeLayoutPreset={handleChangeLayoutPreset}
+            onResetLayout={() => {
+              resetAllPersistedLayouts();
+              handleChangeLayoutPreset("default");
+              appendLog("[LAYOUT] Reset all workspace pane sizes to defaults.");
+            }}
             quickCommands={quickCommands}
             toolchainStatus={toolchainStatus}
             onOpenToolchainModal={() => setToolchainModalOpen(true)}
@@ -1252,6 +1391,7 @@ export function App() {
 
       <div className="flex min-h-0 flex-1">
         <FlowNavigator
+          width={flowWidth}
           activeAction={activeFlow}
           simBusy={simBusy}
           elaborateBusy={elaborateBusy}
@@ -1262,7 +1402,14 @@ export function App() {
           onAction={handleFlowAction}
         />
 
+        <ResizeSplitter
+          orientation="col"
+          onDelta={(d) => setFlowWidth((w) => w + d)}
+          title="Resize Flow Navigator"
+        />
+
         <SourcesTree
+          width={sourcesWidth}
           projectDir={projectDir}
           designSources={designSources}
           simSources={simSources}
@@ -1290,6 +1437,12 @@ export function App() {
           onRunSim={() => handleFlowAction("sim")}
           onElaborate={() => handleFlowAction("elaborate")}
           onValidateXdc={() => handleFlowAction("validate-xdc")}
+        />
+
+        <ResizeSplitter
+          orientation="col"
+          onDelta={(d) => setSourcesWidth((w) => w + d)}
+          title="Resize Sources Panel"
         />
 
         {/* Center + Bottom Workspace */}
@@ -1399,13 +1552,12 @@ export function App() {
           <div className="min-h-0 flex-1 overflow-hidden">
             {centerTab === "hdl" &&
               (activeDesignFile ? (
-                <textarea
+                <CodeEditor
+                  filePath={activeDesignFile}
                   value={hdlText}
-                  onChange={(e) =>
-                    updateActiveFileContent(activeDesignFile, e.target.value)
-                  }
-                  spellCheck={false}
-                  className="h-full w-full resize-none bg-white p-3 font-mono text-[12px] leading-relaxed text-[#1E1E1E] focus:outline-none"
+                  onChange={(next) => updateActiveFileContent(activeDesignFile, next)}
+                  diagnostics={diagnosticsForFile(activeDesignFile)}
+                  jumpRequest={jumpRequest}
                 />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#F8F9FA] text-center">
@@ -1425,13 +1577,12 @@ export function App() {
 
             {centerTab === "tb" &&
               (activeSimFile ? (
-                <textarea
+                <CodeEditor
+                  filePath={activeSimFile}
                   value={tbText}
-                  onChange={(e) =>
-                    updateActiveFileContent(activeSimFile, e.target.value)
-                  }
-                  spellCheck={false}
-                  className="h-full w-full resize-none bg-white p-3 font-mono text-[12px] leading-relaxed text-[#1E1E1E] focus:outline-none"
+                  onChange={(next) => updateActiveFileContent(activeSimFile, next)}
+                  diagnostics={diagnosticsForFile(activeSimFile)}
+                  jumpRequest={jumpRequest}
                 />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#F8F9FA] text-center">
@@ -1451,13 +1602,12 @@ export function App() {
 
             {centerTab === "xdc" &&
               (activeXdcFile ? (
-                <textarea
+                <CodeEditor
+                  filePath={activeXdcFile}
                   value={xdcText}
-                  onChange={(e) =>
-                    updateActiveFileContent(activeXdcFile, e.target.value)
-                  }
-                  spellCheck={false}
-                  className="h-full w-full resize-none bg-white p-3 font-mono text-[12px] leading-relaxed text-[#1E1E1E] focus:outline-none"
+                  onChange={(next) => updateActiveFileContent(activeXdcFile, next)}
+                  diagnostics={diagnosticsForFile(activeXdcFile)}
+                  jumpRequest={jumpRequest}
                 />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#F8F9FA] text-center">
@@ -1489,19 +1639,32 @@ export function App() {
                 waveformSource={waveformSource}
                 ilaStatus={ilaStatus}
                 connected={connected}
+                esp32Detected={esp32Detected}
+                drcBindings={drc?.bindings}
                 telemetry={telemetry}
                 virtualInputsMask={virtualInputsMask}
                 targetMode={targetMode}
                 espModel={espModel}
                 simConfig={simConfig}
-                availableProbes={rtlGraph?.ports.map((p) => ({
-                  name: p.name,
-                  width: p.width,
-                }))}
+                availableProbes={(() => {
+                  const codeProbes = extractHdlProbes(hdlText, activeDesignFile);
+                  const map = new Map(codeProbes.map((p) => [p.name, p]));
+                  for (const p of rtlGraph?.ports ?? []) {
+                    if (!map.has(p.name)) {
+                      map.set(p.name, {
+                        name: p.name,
+                        width: p.width,
+                        direction: p.direction === "Input" ? "IN" : "OUT",
+                      });
+                    }
+                  }
+                  return Array.from(map.values());
+                })()}
                 onChangeSimConfig={setSimConfig}
                 onArmIla={handleArmIla}
                 onRunImmediateIla={handleRunImmediateIla}
                 onSimulateForces={handleSimulateForces}
+                onResetWaveform={handleResetWaveform}
                 onForceVlaInputs={handleForceVlaInputs}
                 onRunSim={handleRunSimulation}
                 simBusy={simBusy}
@@ -1525,13 +1688,22 @@ export function App() {
             )}
           </div>
 
+          <ResizeSplitter
+            orientation="row"
+            onDelta={(d) => setDrawerHeight((h) => h - d)}
+            title="Resize Bottom Engineering Drawer"
+          />
+
           <EngineeringDrawer
             activeTab={bottomTab}
             onTabChange={setBottomTab}
             drc={drc}
+            diagnostics={allDiagnostics}
+            onJumpToDiagnostic={handleJumpToDiagnostic}
             sta={sta}
             logs={logs}
             targetMode={targetMode}
+            height={drawerHeight}
             onTclCommand={handleTclCommand}
           />
         </div>
@@ -1614,12 +1786,17 @@ export function App() {
         pioStatus={pioStatus}
         pioBusy={pioBusy}
         pioError={pioError}
+        ghdlPath={ghdlPath}
+        ghdlBusy={ghdlBusy}
+        ghdlError={ghdlError}
         onClose={() => setToolchainModalOpen(false)}
         onInstallUrl={handleInstallUrl}
         onImportOffline={handleImportOffline}
         onRefreshPio={handleRefreshPio}
         onInstallPio={handleInstallPio}
         onInstallPythonAndPio={handleInstallPythonAndPio}
+        onRefreshGhdl={handleRefreshGhdl}
+        onInstallGhdl={handleInstallGhdl}
       />
 
       <ProjectModal

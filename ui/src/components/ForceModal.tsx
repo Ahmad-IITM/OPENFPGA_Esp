@@ -241,14 +241,78 @@ export function ForceModal({
                 </div>
                 <div className="col-span-2">
                   <label className="block text-[11px] font-medium text-[#1E1E1E]">
-                    Force Value
+                    Force Value (Quick Select / Custom)
                   </label>
-                  <input
-                    type="text"
-                    value={constValue}
-                    onChange={(e) => setConstValue(e.target.value)}
-                    className="mt-1 w-full rounded border border-[#C8CDD2] px-2 py-1 font-mono text-[11px]"
-                  />
+                  <div className="mt-1 flex gap-1.5">
+                    {width === 1 ? (
+                      <select
+                        value={["0", "1", "X", "Z"].includes(constValue.toUpperCase()) ? constValue.toUpperCase() : "custom"}
+                        onChange={(e) => {
+                          if (e.target.value !== "custom") {
+                            setConstRadix("Bin");
+                            setConstValue(e.target.value);
+                          }
+                        }}
+                        className="w-28 rounded border border-[#C8CDD2] bg-white px-1.5 py-1 font-mono text-[11px]"
+                      >
+                        <option value="0">0 (Low)</option>
+                        <option value="1">1 (High)</option>
+                        <option value="X">X (Unknown)</option>
+                        <option value="Z">Z (High-Z)</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    ) : width <= 4 ? (
+                      <select
+                        value={
+                          constRadix === "Hex" && /^[0-9a-fA-F]$/.test(constValue.trim())
+                            ? constValue.trim().toUpperCase()
+                            : "custom"
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== "custom") {
+                            setConstRadix("Hex");
+                            setConstValue(e.target.value);
+                          }
+                        }}
+                        className="w-36 rounded border border-[#C8CDD2] bg-white px-1.5 py-1 font-mono text-[11px]"
+                      >
+                        {Array.from({ length: Math.min(16, 1 << width) }, (_, n) => {
+                          const hex = n.toString(16).toUpperCase();
+                          const bin = n.toString(2).padStart(width, "0");
+                          return (
+                            <option key={hex} value={hex}>
+                              0x{hex} ({bin})
+                            </option>
+                          );
+                        })}
+                        <option value="custom">Custom</option>
+                      </select>
+                    ) : (
+                      <select
+                        value="custom"
+                        onChange={(e) => {
+                          if (e.target.value !== "custom") {
+                            setConstRadix("Hex");
+                            setConstValue(e.target.value);
+                          }
+                        }}
+                        className="w-28 rounded border border-[#C8CDD2] bg-white px-1.5 py-1 font-mono text-[11px]"
+                      >
+                        <option value="custom">Presets...</option>
+                        <option value="00">0x00</option>
+                        <option value="0F">0x0F</option>
+                        <option value="55">0x55</option>
+                        <option value="AA">0xAA</option>
+                        <option value="FF">0xFF</option>
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={constValue}
+                      onChange={(e) => setConstValue(e.target.value)}
+                      className="flex-1 rounded border border-[#C8CDD2] px-2 py-1 font-mono text-[11px]"
+                    />
+                  </div>
                 </div>
               </div>
 

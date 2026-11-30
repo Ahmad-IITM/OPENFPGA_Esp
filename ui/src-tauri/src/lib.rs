@@ -20,12 +20,13 @@ use openfpga_sta::{
     select_module, RtlGraph, StaReport, YosysConfig, YosysRunner,
 };
 use openfpga_toolchain::{
-    check_oss_cad_suite, default_managed_root, download_and_install_oss_cad_suite,
-    download_binary_file, import_offline_archive, resolve_yosys_path, ToolchainStatus,
+    check_oss_cad_suite, default_managed_root, download_and_install_ghdl,
+    download_and_install_oss_cad_suite, download_binary_file, import_offline_archive,
+    resolve_ghdl_path, resolve_yosys_path, ToolchainStatus,
 };
 use openfpga_wave::{
-    generate_forced_stimulus_vcd, run_testbench, IlaCaptureBuffer, IlaConfig, SimulationConfig,
-    SimulationResult, WaveformData,
+    evaluate_hdl_outputs_for_forces, generate_forced_stimulus_vcd, run_testbench_with_tools,
+    IlaCaptureBuffer, IlaConfig, SimulationConfig, SimulationResult, WaveformData,
 };
 use openfpga_xdc::{validate_xdc_with_mode, DrcReport, TargetMode};
 use std::path::PathBuf;
@@ -124,12 +125,11 @@ async fn import_offline_toolchain(
     archive_path: String,
 ) -> Result<ToolchainStatus, String> {
     let root = default_managed_root();
-    let yosys_path =
-        import_offline_archive(&root, PathBuf::from(&archive_path).as_path(), move |progress| {
-            let _ = window.emit("toolchain-progress", &progress);
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+    let yosys_path = import_offline_archive(&root, PathBuf::from(&archive_path).as_path(), move |progress| {
+        let _ = window.emit("toolchain-progress", &progress);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     let root_dir = yosys_path
         .parent()
@@ -141,6 +141,22 @@ async fn import_offline_toolchain(
         root_dir,
         yosys_path,
     })
+}
+
+#[tauri::command]
+fn check_ghdl_toolchain() -> Option<String> {
+    resolve_ghdl_path(&default_managed_root()).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn install_ghdl_from_url(window: Window, url: String) -> Result<String, String> {
+    let root = default_managed_root();
+    let ghdl_path = download_and_install_ghdl(&root, &url, move |progress| {
+        let _ = window.emit("toolchain-progress", &progress);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(ghdl_path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -211,6 +227,7 @@ fn run_synthesis_and_sta(
 
     let runner = YosysRunner::new(YosysConfig {
         yosys_path: Some(yosys_path),
+        ghdl_path: resolve_ghdl_path(&default_managed_root()),
         extra_args: Vec::new(),
     });
     let out = runner
@@ -360,6 +377,7 @@ fn generate_rtl_schematic(
 
     let runner = YosysRunner::new(YosysConfig {
         yosys_path: Some(yosys_path),
+        ghdl_path: resolve_ghdl_path(&default_managed_root()),
         extra_args: Vec::new(),
     });
     let out = runner
@@ -385,7 +403,22 @@ fn run_hdl_testbench(
         .and_then(|bin| bin.parent())
         .ok_or_else(|| "Could not resolve oss-cad-suite root directory.".to_string())?;
 
-    run_testbench(oss_root, &hdl_source, &tb_source, &file_ext, &top_tb).map_err(|e| e.to_string())
+    let mut extra_dirs = Vec::new();
+    if let Some(ghdl_exe) = resolve_ghdl_path(&default_managed_root()) {
+        if let Some(dir) = ghdl_exe.parent() {
+            extra_dirs.push(dir.to_path_buf());
+        }
+    }
+
+    run_testbench_with_tools(
+        oss_root,
+        &extra_dirs,
+        &hdl_source,
+        &tb_source,
+        &file_ext,
+        &top_tb,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -402,8 +435,19 @@ fn get_ila_capture(state: State<'_, SharedState>) -> Result<Option<WaveformData>
 }
 
 #[tauri::command]
-fn simulate_forced_stimulus(config: SimulationConfig) -> Result<WaveformData, String> {
-    Ok(generate_forced_stimulus_vcd(&config))
+fn simulate_forced_stimulus(
+    config: SimulationConfig,
+    hdl_source: Option<String>,
+    file_ext: Option<String>,
+) -> Result<WaveformData, String> {
+    let mut wf = generate_forced_stimulus_vcd(&config);
+    if let Some(hdl) = hdl_source {
+        if !hdl.trim().is_empty() {
+            let ext = file_ext.as_deref().unwrap_or("sv");
+            evaluate_hdl_outputs_for_forces(&mut wf, &hdl, ext);
+        }
+    }
+    Ok(wf)
 }
 
 #[tauri::command]
@@ -411,10 +455,19 @@ fn run_immediate_ila_capture(
     state: State<'_, SharedState>,
     config: IlaConfig,
     sim_config: Option<SimulationConfig>,
+    hdl_source: Option<String>,
+    file_ext: Option<String>,
 ) -> Result<WaveformData, String> {
     if let Some(sc) = sim_config {
         if !sc.forces.is_empty() {
-            return Ok(generate_forced_stimulus_vcd(&sc));
+            let mut wf = generate_forced_stimulus_vcd(&sc);
+            if let Some(hdl) = hdl_source {
+                if !hdl.trim().is_empty() {
+                    let ext = file_ext.as_deref().unwrap_or("sv");
+                    evaluate_hdl_outputs_for_forces(&mut wf, &hdl, ext);
+                }
+            }
+            return Ok(wf);
         }
     }
 
@@ -424,7 +477,7 @@ fn run_immediate_ila_capture(
     }
 
     // Synthesize an immediate snapshot of the requested probes if no live frames are buffered yet
-    let depth = config.sample_depth.max(16) as u64;
+    let depth = config.sample_depth.clamp(1, openfpga_wave::MAX_ILA_SAMPLES) as u64;
     let signals = config
         .probe_signals
         .iter()
@@ -598,6 +651,7 @@ fn build_and_flash_esp32(
     );
     let runner = YosysRunner::new(YosysConfig {
         yosys_path: Some(yosys_path),
+        ghdl_path: resolve_ghdl_path(&default_managed_root()),
         extra_args: Vec::new(),
     });
     runner
@@ -825,6 +879,8 @@ pub fn run() {
             get_toolchain_status,
             install_toolchain_from_url,
             import_offline_toolchain,
+            check_ghdl_toolchain,
+            install_ghdl_from_url,
             get_active_drc,
             validate_xdc,
             run_synthesis_and_sta,

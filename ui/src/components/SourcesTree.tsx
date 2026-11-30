@@ -10,8 +10,10 @@ import {
   Star,
 } from "lucide-react";
 import { VivadoContextMenu, type ContextMenuItem } from "./VivadoContextMenu";
+import { ResizeSplitter, usePersistedSize } from "./ResizeSplitter";
 
 interface SourcesTreeProps {
+  width?: number;
   projectDir: string | null;
   designSources: string[];
   simSources: string[];
@@ -48,6 +50,7 @@ function fileTypeLabel(relPath: string): string {
 }
 
 export function SourcesTree({
+  width = 240,
   projectDir,
   designSources,
   simSources,
@@ -65,6 +68,7 @@ export function SourcesTree({
   const [designOpen, setDesignOpen] = useState(true);
   const [constrOpen, setConstrOpen] = useState(true);
   const [simOpen, setSimOpen] = useState(true);
+  const [propsHeight, setPropsHeight] = usePersistedSize("sources_props_h", 140, 80, 320);
   const [filterText, setFilterText] = useState("");
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -113,10 +117,11 @@ export function SourcesTree({
   return (
     <aside
       onContextMenu={(e) => e.stopPropagation()}
-      className="flex w-56 shrink-0 flex-col border-r border-[#C8CDD2] bg-white select-none"
+      className="flex shrink-0 flex-col border-r border-[#C8CDD2] bg-white select-none"
+      style={{ width: `${width}px` }}
     >
-      {/* Top 65%: Sources Tree */}
-      <div className="flex min-h-0 flex-[65] flex-col">
+      {/* Top: Sources Tree */}
+      <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2.5 text-[11px] font-semibold tracking-wide text-[#1E1E1E]">
           <span>Sources</span>
           <button
@@ -333,8 +338,17 @@ export function SourcesTree({
         </div>
       </div>
 
-      {/* Bottom 35%: Source File Properties */}
-      <div className="flex min-h-0 flex-[35] flex-col border-t border-[#C8CDD2] bg-[#F8F9FA]">
+      <ResizeSplitter
+        orientation="row"
+        onDelta={(d) => setPropsHeight((h) => h - d)}
+        title="Resize Sources / Properties"
+      />
+
+      {/* Bottom: Source File Properties */}
+      <div
+        className="flex shrink-0 flex-col border-t border-[#C8CDD2] bg-[#F8F9FA]"
+        style={{ height: `${propsHeight}px` }}
+      >
         <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2.5 text-[11px] font-semibold text-[#1E1E1E]">
           <span>Source File Properties</span>
           {isSelectedTop && (

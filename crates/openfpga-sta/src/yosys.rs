@@ -9,6 +9,9 @@ use thiserror::Error;
 pub struct YosysConfig {
     /// Optional explicit path to `yosys.exe` (takes precedence over env/PATH).
     pub yosys_path: Option<PathBuf>,
+    /// Optional explicit path to `ghdl.exe` (takes precedence over env/PATH).
+    #[serde(default)]
+    pub ghdl_path: Option<PathBuf>,
     /// Extra CLI arguments passed to `yosys`.
     pub extra_args: Vec<String>,
 }
@@ -59,6 +62,9 @@ pub enum YosysError {
 
     #[error("mixing VHDL and Verilog/SystemVerilog in a single Yosys invocation is not supported")]
     MixedLanguages,
+
+    #[error("GHDL CLI (`ghdl.exe`) was not found on PATH or in the configured OSS CAD Suite directory. Install GHDL (included in full OSS CAD Suite or standalone GHDL) or switch your top module to Verilog/SystemVerilog (.v/.sv).")]
+    GhdlNotFound,
 
     #[error("failed to spawn `{executable}`: {source}")]
     SpawnFailed {
@@ -127,6 +133,107 @@ impl YosysRunner {
         Err(YosysError::NotFound)
     }
 
+    /// Locate `ghdl.exe` (or `ghdl`) from `config.ghdl_path`, next to `yosys`, in `OSS_CAD_SUITE_PATH`, or on `PATH`.
+    pub fn locate_ghdl(&self, yosys_exe: Option<&Path>) -> Option<PathBuf> {
+        if let Some(explicit) = &self.config.ghdl_path {
+            if explicit.is_file() {
+                return Some(explicit.clone());
+            }
+        }
+        if let Some(y) = yosys_exe {
+            if let Some(dir) = y.parent() {
+                for bin_name in ["ghdl.exe", "ghdl"] {
+                    let candidate = dir.join(bin_name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        if let Ok(oss_root) = env::var("OSS_CAD_SUITE_PATH") {
+            let root = PathBuf::from(oss_root);
+            for candidate in [
+                root.join("bin").join("ghdl.exe"),
+                root.join("ghdl.exe"),
+                root.join("bin").join("ghdl"),
+                root.join("ghdl"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        if let Ok(path_var) = env::var("PATH") {
+            for dir in env::split_paths(&path_var) {
+                for bin_name in ["ghdl.exe", "ghdl"] {
+                    let candidate = dir.join(bin_name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Transpile VHDL `.vhd`/`.vhdl` sources to a synthesized Verilog `.v` file using
+    /// standalone `ghdl -a --std=08` and `ghdl --synth --std=08 --out=verilog` so Yosys
+    /// does not require a compiled-in `ghdl` plugin.
+    pub fn transpile_vhdl_to_verilog(
+        &self,
+        yosys_exe: Option<&Path>,
+        sources: &[PathBuf],
+        top_entity: &str,
+        out_v: &Path,
+    ) -> Result<PathBuf, YosysError> {
+        let ghdl_exe = self.locate_ghdl(yosys_exe).ok_or(YosysError::GhdlNotFound)?;
+        let work_dir = out_v.parent().unwrap_or_else(|| Path::new("."));
+
+        // Step 1: Analyze all VHDL files (`ghdl -a --std=08 <files>`)
+        let mut analyze = Command::new(&ghdl_exe);
+        analyze.current_dir(work_dir).arg("-a").arg("--std=08");
+        for src in sources {
+            analyze.arg(src);
+        }
+        let analyze_out = analyze.output().map_err(|source| YosysError::SpawnFailed {
+            executable: ghdl_exe.clone(),
+            source,
+        })?;
+        if !analyze_out.status.success() {
+            return Err(YosysError::SynthesisFailed {
+                exit_code: analyze_out.status.code(),
+                stdout: String::from_utf8_lossy(&analyze_out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&analyze_out.stderr).into_owned(),
+            });
+        }
+
+        // Step 2: Synthesize to Verilog (`ghdl --synth --std=08 --out=verilog <top_entity>`)
+        let synth_out = Command::new(&ghdl_exe)
+            .current_dir(work_dir)
+            .args(["--synth", "--std=08", "--out=verilog", top_entity])
+            .output()
+            .map_err(|source| YosysError::SpawnFailed {
+                executable: ghdl_exe,
+                source,
+            })?;
+        let stdout = String::from_utf8_lossy(&synth_out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&synth_out.stderr).into_owned();
+        if !synth_out.status.success() {
+            return Err(YosysError::SynthesisFailed {
+                exit_code: synth_out.status.code(),
+                stdout,
+                stderr,
+            });
+        }
+
+        std::fs::write(out_v, stdout.as_bytes()).map_err(|source| YosysError::SpawnFailed {
+            executable: out_v.to_path_buf(),
+            source,
+        })?;
+
+        Ok(out_v.to_path_buf())
+    }
+
     /// Build the Yosys `-p` script for `write_cxxrtl -O4`.
     pub fn build_cxxrtl_script(
         source_path: &Path,
@@ -150,6 +257,30 @@ impl YosysRunner {
         ))
     }
 
+    /// Check if `yosys` has the `ghdl` command built-in (`yosys -p "help ghdl"`)
+    /// or loadable via `-m ghdl` (`yosys -m ghdl -p "help ghdl"`).
+    fn yosys_supports_ghdl(&self, yosys_exe: &Path) -> Option<bool> {
+        // Returns Some(false) for built-in (no -m ghdl needed), Some(true) for `-m ghdl`, None if unavailable.
+        let run_probe = |with_module: bool| -> bool {
+            let mut cmd = Command::new(yosys_exe);
+            if let Some(child_path) = build_yosys_child_path(yosys_exe) {
+                cmd.env("PATH", child_path);
+            }
+            if with_module {
+                cmd.arg("-m").arg("ghdl");
+            }
+            cmd.arg("-q").arg("-p").arg("help ghdl");
+            cmd.output().map(|o| o.status.success()).unwrap_or(false)
+        };
+        if run_probe(false) {
+            Some(false)
+        } else if run_probe(true) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// Generate a C++ CXXRTL simulation model (`design_cxxrtl.cpp`) via `yosys`.
     pub fn generate_cxxrtl(
         &self,
@@ -158,11 +289,33 @@ impl YosysRunner {
         out_cpp: &Path,
     ) -> Result<PathBuf, YosysError> {
         let yosys_exe = self.locate_yosys()?;
-        let script = Self::build_cxxrtl_script(source_path, top_module, out_cpp)?;
+        let mut extra_ghdl_mod = false;
+        let effective_src = if HdlLanguage::from_path(source_path) == Some(HdlLanguage::Vhdl) {
+            if self.locate_ghdl(Some(&yosys_exe)).is_some() {
+                let synth_v = out_cpp.with_extension("ghdl_synth.v");
+                self.transpile_vhdl_to_verilog(
+                    Some(&yosys_exe),
+                    &[source_path.to_path_buf()],
+                    top_module,
+                    &synth_v,
+                )?
+            } else if let Some(needs_mod) = self.yosys_supports_ghdl(&yosys_exe) {
+                extra_ghdl_mod = needs_mod;
+                source_path.to_path_buf()
+            } else {
+                return Err(YosysError::GhdlNotFound);
+            }
+        } else {
+            source_path.to_path_buf()
+        };
+        let script = Self::build_cxxrtl_script(&effective_src, top_module, out_cpp)?;
 
         let mut cmd = Command::new(&yosys_exe);
         if let Some(child_path) = build_yosys_child_path(&yosys_exe) {
             cmd.env("PATH", child_path);
+        }
+        if extra_ghdl_mod {
+            cmd.arg("-m").arg("ghdl");
         }
         cmd.arg("-p").arg(&script);
         for arg in &self.config.extra_args {
@@ -262,11 +415,33 @@ impl YosysRunner {
         out_json: &Path,
     ) -> Result<YosysOutput, YosysError> {
         let yosys_exe = self.locate_yosys()?;
-        let script = Self::build_elaborate_script(source_path, top_module, out_json)?;
+        let mut extra_ghdl_mod = false;
+        let effective_src = if HdlLanguage::from_path(source_path) == Some(HdlLanguage::Vhdl) {
+            if self.locate_ghdl(Some(&yosys_exe)).is_some() {
+                let synth_v = out_json.with_extension("ghdl_synth.v");
+                self.transpile_vhdl_to_verilog(
+                    Some(&yosys_exe),
+                    &[source_path.to_path_buf()],
+                    top_module,
+                    &synth_v,
+                )?
+            } else if let Some(needs_mod) = self.yosys_supports_ghdl(&yosys_exe) {
+                extra_ghdl_mod = needs_mod;
+                source_path.to_path_buf()
+            } else {
+                return Err(YosysError::GhdlNotFound);
+            }
+        } else {
+            source_path.to_path_buf()
+        };
+        let script = Self::build_elaborate_script(&effective_src, top_module, out_json)?;
 
         let mut cmd = Command::new(&yosys_exe);
         if let Some(child_path) = build_yosys_child_path(&yosys_exe) {
             cmd.env("PATH", child_path);
+        }
+        if extra_ghdl_mod {
+            cmd.arg("-m").arg("ghdl");
         }
         cmd.arg("-p").arg(&script);
         for arg in &self.config.extra_args {
@@ -304,11 +479,37 @@ impl YosysRunner {
         out_json: &Path,
     ) -> Result<YosysOutput, YosysError> {
         let yosys_exe = self.locate_yosys()?;
-        let script = Self::build_synth_script(sources, top_module, out_json)?;
+        let all_vhdl = !sources.is_empty()
+            && sources
+                .iter()
+                .all(|s| HdlLanguage::from_path(s) == Some(HdlLanguage::Vhdl));
+        let mut extra_ghdl_mod = false;
+        let effective_sources = if all_vhdl {
+            if self.locate_ghdl(Some(&yosys_exe)).is_some() {
+                let synth_v = out_json.with_extension("ghdl_synth.v");
+                vec![self.transpile_vhdl_to_verilog(
+                    Some(&yosys_exe),
+                    sources,
+                    top_module,
+                    &synth_v,
+                )?]
+            } else if let Some(needs_mod) = self.yosys_supports_ghdl(&yosys_exe) {
+                extra_ghdl_mod = needs_mod;
+                sources.to_vec()
+            } else {
+                return Err(YosysError::GhdlNotFound);
+            }
+        } else {
+            sources.to_vec()
+        };
+        let script = Self::build_synth_script(&effective_sources, top_module, out_json)?;
 
         let mut cmd = Command::new(&yosys_exe);
         if let Some(child_path) = build_yosys_child_path(&yosys_exe) {
             cmd.env("PATH", child_path);
+        }
+        if extra_ghdl_mod {
+            cmd.arg("-m").arg("ghdl");
         }
         cmd.arg("-p").arg(&script);
         for arg in &self.config.extra_args {

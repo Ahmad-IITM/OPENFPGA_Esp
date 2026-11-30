@@ -5,6 +5,40 @@ pub mod fpga;
 pub mod protocol;
 pub mod transport;
 
+/// Strict maximum number of samples supported by the ESP32 CXXRTL ring buffer
+/// and the HLA/VLA waveform engine.
+pub const MAX_ILA_SAMPLES: usize = 1024;
+
+/// Origin of a top-level HDL input bit during ESP32 HIL execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HilInputSource {
+    /// Bound to an uncommented physical ESP32 GPIO pin in `.xdc`.
+    PhysicalGpio(u8),
+    /// Unmapped or commented-out (`#`) in `.xdc`: driven purely from IDE Force / USB-CDC virtual mask.
+    VirtualForced,
+}
+
+/// Resolve a single top-level HDL input bit for CXXRTL `design.step()`.
+///
+/// - An explicit IDE Force (`forced_override = Some(val)`) always wins.
+/// - Physical `.xdc` inputs sample the ESP32 GPIO pin.
+/// - Pinless / commented-out inputs read directly from the USB-CDC virtual mask
+///   without requiring any physical GPIO connection.
+pub fn resolve_hil_input_bit(
+    source: HilInputSource,
+    physical_gpio_level: bool,
+    virtual_bit: bool,
+    forced_override: Option<bool>,
+) -> bool {
+    if let Some(forced) = forced_override {
+        return forced;
+    }
+    match source {
+        HilInputSource::PhysicalGpio(_) => physical_gpio_level,
+        HilInputSource::VirtualForced => virtual_bit,
+    }
+}
+
 pub use flash::{
     add_dirs_to_user_path, apply_isolated_python_env, check_pio_toolchain, detect_flash_tool,
     detect_real_pythons, install_pio_toolchain, install_pio_with_python_exe,
@@ -197,5 +231,46 @@ set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld0 }]
         ));
 
         session.shutdown();
+    }
+
+    #[test]
+    fn mixed_physical_and_pinless_input_resolution() {
+        assert_eq!(MAX_ILA_SAMPLES, 1024);
+
+        // Mapped physical GPIO reads GPIO level when no IDE force is active
+        assert!(resolve_hil_input_bit(
+            HilInputSource::PhysicalGpio(1),
+            true,
+            false,
+            None
+        ));
+        assert!(!resolve_hil_input_bit(
+            HilInputSource::PhysicalGpio(1),
+            false,
+            true,
+            None
+        ));
+
+        // Explicit IDE Force overrides physical GPIO
+        assert!(!resolve_hil_input_bit(
+            HilInputSource::PhysicalGpio(1),
+            true,
+            true,
+            Some(false)
+        ));
+
+        // Unmapped / commented-out (.xdc) input reads purely from virtual/forced mask
+        assert!(resolve_hil_input_bit(
+            HilInputSource::VirtualForced,
+            false,
+            true,
+            None
+        ));
+        assert!(!resolve_hil_input_bit(
+            HilInputSource::VirtualForced,
+            true,
+            false,
+            None
+        ));
     }
 }

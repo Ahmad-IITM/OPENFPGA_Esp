@@ -9,11 +9,33 @@
 
 namespace {
 
+constexpr size_t MAX_ILA_SAMPLES = 1024;
+
 volatile uint16_t g_virtual_inputs_mask = 0;
+volatile uint16_t g_force_override_mask = 0;
+volatile uint16_t g_force_enable_mask = 0;
 volatile uint8_t  g_clock_control = 1; // 1 = Run
 volatile uint16_t g_outputs_mask = 0;
 volatile uint16_t g_physical_inputs_mask = 0;
 volatile uint64_t g_sim_cycles = 0;
+
+// In-SRAM CXXRTL ring buffer (strictly capped at 1024 samples; zero GPIO pins required to probe).
+uint16_t g_ila_ring_outputs[MAX_ILA_SAMPLES] = {};
+uint16_t g_ila_ring_inputs[MAX_ILA_SAMPLES] = {};
+size_t   g_ila_write_idx = 0;
+
+inline uint16_t resolve_hil_inputs(
+    uint16_t physical_mask,
+    uint16_t virtual_mask,
+    uint16_t force_override_mask,
+    uint16_t force_enable_mask) {
+    // Mapped physical inputs read GPIO unless overridden by an IDE Force;
+    // unmapped/commented-out inputs read purely from virtual_mask / force_override_mask.
+    uint16_t base = (physical_mask & OPENFPGA_PHYSICAL_INPUT_MASK) |
+                    (virtual_mask & static_cast<uint16_t>(~OPENFPGA_PHYSICAL_INPUT_MASK));
+    return (base & static_cast<uint16_t>(~force_enable_mask)) |
+           (force_override_mask & force_enable_mask);
+}
 
 uint16_t crc16_ccitt_false(const uint8_t* data, size_t len) {
     uint16_t crc = 0xFFFF;
@@ -74,8 +96,16 @@ void cxxrtl_sim_task(void* /*arg*/) {
         g_physical_inputs_mask = phys;
 
         if (g_clock_control == 1 || g_clock_control == 2) {
+            uint16_t resolved_in = resolve_hil_inputs(
+                phys,
+                g_virtual_inputs_mask,
+                g_force_override_mask,
+                g_force_enable_mask);
             top.step();
             g_sim_cycles++;
+            g_ila_ring_inputs[g_ila_write_idx] = resolved_in;
+            g_ila_ring_outputs[g_ila_write_idx] = g_outputs_mask;
+            g_ila_write_idx = (g_ila_write_idx + 1) % MAX_ILA_SAMPLES;
             if (g_clock_control == 2) g_clock_control = 0;
         }
 

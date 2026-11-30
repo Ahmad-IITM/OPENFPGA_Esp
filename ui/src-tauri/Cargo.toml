@@ -1,0 +1,20 @@
+[package]
+name = "openfpga-esp-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri v2 desktop shell for OpenFPGA-ESP Virtual Z7-20 HIL"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+openfpga-hw = { path = "../../crates/openfpga-hw" }
+openfpga-sta = { path = "../../crates/openfpga-sta" }
+openfpga-toolchain = { path = "../../crates/openfpga-toolchain" }
+openfpga-wave = { path = "../../crates/openfpga-wave" }
+openfpga-xdc = { path = "../../crates/openfpga-xdc" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

@@ -11,12 +11,11 @@ namespace {
 
 constexpr size_t MAX_ILA_SAMPLES = 1024;
 
-volatile uint16_t g_virtual_inputs_mask = 0;
-volatile uint16_t g_force_override_mask = 0;
-volatile uint16_t g_force_enable_mask = 0;
+volatile uint16_t virtual_in_word = 0;
+volatile uint16_t virtual_override_mask = 0;
 volatile uint8_t  g_clock_control = 1; // 1 = Run
-volatile uint16_t g_outputs_mask = 0;
-volatile uint16_t g_physical_inputs_mask = 0;
+volatile uint16_t out_word = 0;
+volatile uint16_t eff_in = 0;
 volatile uint64_t g_sim_cycles = 0;
 
 // In-SRAM CXXRTL ring buffer (strictly capped at 1024 samples; zero GPIO pins required to probe).
@@ -27,14 +26,21 @@ size_t   g_ila_write_idx = 0;
 inline uint16_t resolve_hil_inputs(
     uint16_t physical_mask,
     uint16_t virtual_mask,
-    uint16_t force_override_mask,
-    uint16_t force_enable_mask) {
-    // Mapped physical inputs read GPIO unless overridden by an IDE Force;
-    // unmapped/commented-out inputs read purely from virtual_mask / force_override_mask.
-    uint16_t base = (physical_mask & OPENFPGA_PHYSICAL_INPUT_MASK) |
-                    (virtual_mask & static_cast<uint16_t>(~OPENFPGA_PHYSICAL_INPUT_MASK));
-    return (base & static_cast<uint16_t>(~force_enable_mask)) |
-           (force_override_mask & force_enable_mask);
+    uint16_t override_mask) {
+    // Bits with HW_INPUT_MASK == 1 and not overridden read physical GPIO;
+    // bits with HW_INPUT_MASK == 0 or overridden read virtual_in_word.
+    uint16_t hw_active = static_cast<uint16_t>(HW_INPUT_MASK & static_cast<uint16_t>(~override_mask));
+    return (physical_mask & hw_active) |
+           (virtual_mask & static_cast<uint16_t>(~hw_active));
+}
+
+inline void handle_usb_cdc_control_line(const char* line) {
+    if (strcmp(line, "VIRT_REL_ALL") == 0) {
+        virtual_override_mask = 0;
+    } else if (strncmp(line, "VIRT_REL ", 9) == 0) {
+        uint16_t rel_mask = static_cast<uint16_t>(strtoul(line + 9, nullptr, 0));
+        virtual_override_mask = static_cast<uint16_t>(virtual_override_mask & ~rel_mask);
+    }
 }
 
 uint16_t crc16_ccitt_false(const uint8_t* data, size_t len) {
@@ -93,27 +99,28 @@ void cxxrtl_sim_task(void* /*arg*/) {
                 }
             }
         }
-        g_physical_inputs_mask = phys;
 
         if (g_clock_control == 1 || g_clock_control == 2) {
             uint16_t resolved_in = resolve_hil_inputs(
                 phys,
-                g_virtual_inputs_mask,
-                g_force_override_mask,
-                g_force_enable_mask);
+                virtual_in_word,
+                virtual_override_mask);
+            eff_in = resolved_in;
             top.step();
             g_sim_cycles++;
-            g_ila_ring_inputs[g_ila_write_idx] = resolved_in;
-            g_ila_ring_outputs[g_ila_write_idx] = g_outputs_mask;
+            g_ila_ring_inputs[g_ila_write_idx] = eff_in;
+            g_ila_ring_outputs[g_ila_write_idx] = out_word;
             g_ila_write_idx = (g_ila_write_idx + 1) % MAX_ILA_SAMPLES;
             if (g_clock_control == 2) g_clock_control = 0;
         }
 
-        uint16_t out_mask = g_outputs_mask;
+        // Mirrored outputs: drive active physical GPIOs (HW_OUTPUT_MASK) while full out_word streams to Virtual Board & HLA
+        uint16_t hw_out = out_word & HW_OUTPUT_MASK;
         for (size_t i = 0; i < OPENFPGA_BINDING_COUNT; ++i) {
             const auto& b = OPENFPGA_PIN_BINDINGS[i];
-            if (b.is_output && b.bit_index >= 0 && b.bit_index < 16) {
-                digitalWrite(b.esp32_gpio, (out_mask >> b.bit_index) & 1);
+            if (b.is_output && b.bit_index >= 0 && b.bit_index < 16 &&
+                ((HW_OUTPUT_MASK >> b.bit_index) & 1)) {
+                digitalWrite(b.esp32_gpio, (hw_out >> b.bit_index) & 1);
             }
         }
 
@@ -128,8 +135,8 @@ void hil_comm_task(void* /*arg*/) {
 
     for (;;) {
         seq++;
-        uint16_t out = g_outputs_mask;
-        uint16_t phys = g_physical_inputs_mask;
+        uint16_t out = out_word;
+        uint16_t phys = eff_in;
         uint64_t cyc = g_sim_cycles;
         uint8_t flags = (g_clock_control == 1) ? 0x01 : 0x00;
 

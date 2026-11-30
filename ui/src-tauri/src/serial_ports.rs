@@ -44,13 +44,14 @@ fn extract_hex_tag(pnp_id: &str, prefix: &str) -> Option<String> {
     }
 }
 
-/// Return `true` when the VID/PID or description matches an ESP32 / ESP32-S3
-/// native USB JTAG-serial or common ESP32 USB-UART bridge (CP210x, CH340, FTDI).
+/// Return `true` when the VID/PID or description matches a supported HIL target:
+/// ESP32 / ESP32-S3 / ESP32-S2 (native USB JTAG-serial, CP210x, CH340, FTDI) or
+/// NXP FRDM-MCXA156 MCU-Link Virtual COM (`VID 0x1FC9`, MCU-Link, CMSIS-DAP).
 pub fn is_esp32_match(description: &str, vid: Option<&str>, pid: Option<&str>) -> bool {
     let _ = pid;
     if let Some(v) = vid {
         let upper = v.to_ascii_uppercase();
-        if matches!(upper.as_str(), "303A" | "10C4" | "1A86" | "0403") {
+        if matches!(upper.as_str(), "303A" | "10C4" | "1A86" | "0403" | "1FC9") {
             return true;
         }
     }
@@ -63,6 +64,9 @@ pub fn is_esp32_match(description: &str, vid: Option<&str>, pid: Option<&str>) -
         || lower.contains("ch9102")
         || lower.contains("ftdi")
         || lower.contains("usb-serial")
+        || lower.contains("mcu-link")
+        || lower.contains("cmsis-dap")
+        || lower.contains("mcxa156")
 }
 
 /// Infer a specific [`EspModel`] hint from USB VID/PID or device description.
@@ -73,6 +77,9 @@ pub fn infer_esp_model(
     pid: Option<&str>,
 ) -> Option<EspModel> {
     let lower = description.to_ascii_lowercase();
+    if lower.contains("mcu-link") || lower.contains("cmsis-dap") || lower.contains("mcxa156") {
+        return Some(EspModel::FrdmMcxa156);
+    }
     if lower.contains("esp32-s2") || lower.contains("esp32s2") {
         return Some(EspModel::Esp32S2DevKit);
     }
@@ -80,15 +87,20 @@ pub fn infer_esp_model(
         return Some(EspModel::Esp32S3DevKit);
     }
 
-    if let (Some(v), Some(p)) = (vid, pid) {
+    if let Some(v) = vid {
         let vu = v.to_ascii_uppercase();
-        let pu = p.to_ascii_uppercase();
+        if vu == "1FC9" {
+            return Some(EspModel::FrdmMcxa156);
+        }
         if vu == "303A" {
-            return match pu.as_str() {
-                "0002" => Some(EspModel::Esp32S2DevKit),
-                "1001" | "1002" => Some(EspModel::Esp32S3DevKit),
-                _ => None,
-            };
+            if let Some(p) = pid {
+                let pu = p.to_ascii_uppercase();
+                return match pu.as_str() {
+                    "0002" => Some(EspModel::Esp32S2DevKit),
+                    "1001" | "1002" => Some(EspModel::Esp32S3DevKit),
+                    _ => None,
+                };
+            }
         }
     }
 
@@ -219,5 +231,14 @@ mod tests {
         .unwrap();
         assert_eq!(bt.port_name, "COM7");
         assert!(!bt.is_esp32);
+
+        let mculink = parse_pnp_serial_line(
+            "MCU-Link VCom Port (COM12)|USB\\VID_1FC9&PID_0143&MI_02\\7&ABCD",
+        )
+        .unwrap();
+        assert_eq!(mculink.port_name, "COM12");
+        assert_eq!(mculink.vid.as_deref(), Some("1FC9"));
+        assert!(mculink.is_esp32);
+        assert_eq!(mculink.detected_esp_model, Some(EspModel::FrdmMcxa156));
     }
 }

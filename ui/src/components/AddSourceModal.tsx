@@ -4,7 +4,11 @@ import type { EspModelId, TargetMode } from "../types";
 
 export type SourceCategory = "design" | "sim" | "xdc";
 export type HdlLang = "sv" | "v" | "vhd";
-export type XdcTargetPreset = "esp32-s3-devkitc-1" | "esp32-s2-devkitm-1" | "real_fpga";
+export type XdcTargetPreset =
+  | "esp32-s3-devkitc-1"
+  | "esp32-s2-devkitm-1"
+  | "frdm_mcxa156"
+  | "real_fpga";
 
 interface PortDef {
   id: number;
@@ -52,6 +56,66 @@ function generateTemplate(
 # Example LED & Switch
 # set_property -dict { PACKAGE_PIN U16 IOSTANDARD LVCMOS33 } [get_ports { ld[0] }];
 # set_property -dict { PACKAGE_PIN V17 IOSTANDARD LVCMOS33 } [get_ports { sw[0] }];
+`;
+    }
+
+    if (xdcTarget === "frdm_mcxa156") {
+      return `# ==============================================================================
+# OpenFPGA-ESP Virtual Z7-20 <-> NXP FRDM-MCXA156 (MCXA156VLL) Pinout Reference
+# Design: ${cleanName}.xdc
+# ==============================================================================
+# Uncomment ONLY the constraints your design uses.
+# SWD (P0_0/P0_1) and LPUART0 MCU-Link VCOM (P0_2/P0_3) are reserved & excluded.
+#
+# Control | Z7-20 Pin | FRDM Pin | Direction | Notes
+# --------+-----------+----------+-----------+----------------------------------
+# sysclk  | H16       | P3_1     | Clock     | Optional clock/tick indicator output
+# set_property -dict { PACKAGE_PIN H16 IOSTANDARD LVCMOS33 } [get_ports { sysclk }];
+# create_clock -add -name sys_clk_pin -period 8.00 -waveform {0 4} [get_ports { sysclk }];
+# sw[0]   | M20       | P1_8     | Input     | Arduino D0 / GPIO input
+# set_property -dict { PACKAGE_PIN M20 IOSTANDARD LVCMOS33 } [get_ports { sw[0] }];
+# sw[1]   | M19       | P1_9     | Input     | Arduino D1 / GPIO input
+# set_property -dict { PACKAGE_PIN M19 IOSTANDARD LVCMOS33 } [get_ports { sw[1] }];
+# btn[0]  | D19       | P1_7     | Input     | On-board SW2 push button (active-low normalized)
+# set_property -dict { PACKAGE_PIN D19 IOSTANDARD LVCMOS33 } [get_ports { btn[0] }];
+# btn[1]  | D20       | P3_29    | Input     | On-board SW3 push button (active-low normalized)
+# set_property -dict { PACKAGE_PIN D20 IOSTANDARD LVCMOS33 } [get_ports { btn[1] }];
+# btn[2]  | L20       | P1_4     | Input     | GPIO input
+# set_property -dict { PACKAGE_PIN L20 IOSTANDARD LVCMOS33 } [get_ports { btn[2] }];
+# btn[3]  | L19       | P1_5     | Input     | GPIO input
+# set_property -dict { PACKAGE_PIN L19 IOSTANDARD LVCMOS33 } [get_ports { btn[3] }];
+# ld[0]   | R14       | P2_0     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld[0] }];
+# ld[1]   | P14       | P2_1     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN P14 IOSTANDARD LVCMOS33 } [get_ports { ld[1] }];
+# ld[2]   | N16       | P2_2     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN N16 IOSTANDARD LVCMOS33 } [get_ports { ld[2] }];
+# ld[3]   | M14       | P2_3     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN M14 IOSTANDARD LVCMOS33 } [get_ports { ld[3] }];
+# ld4_r   | N15       | P3_12    | Output    | On-board RGB LED Red (active-low normalized)
+# set_property -dict { PACKAGE_PIN N15 IOSTANDARD LVCMOS33 } [get_ports { ld4_r }];
+# ld4_g   | G17       | P3_13    | Output    | On-board RGB LED Green (active-low normalized)
+# set_property -dict { PACKAGE_PIN G17 IOSTANDARD LVCMOS33 } [get_ports { ld4_g }];
+# ld4_b   | L15       | P3_0     | Output    | On-board RGB LED Blue (active-low normalized)
+# set_property -dict { PACKAGE_PIN L15 IOSTANDARD LVCMOS33 } [get_ports { ld4_b }];
+# ld5_r   | M15       | P2_4     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN M15 IOSTANDARD LVCMOS33 } [get_ports { ld5_r }];
+# ld5_g   | L14       | P2_5     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN L14 IOSTANDARD LVCMOS33 } [get_ports { ld5_g }];
+# ld5_b   | G14       | P2_6     | Output    | GPIO output
+# set_property -dict { PACKAGE_PIN G14 IOSTANDARD LVCMOS33 } [get_ports { ld5_b }];
+# ja[0]   | Y18       | P2_12    | Output    | Pmod JA0 output
+# set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports { ja[0] }];
+# ja[1]   | Y19       | P2_13    | Output    | Pmod JA1 output
+# set_property -dict { PACKAGE_PIN Y19 IOSTANDARD LVCMOS33 } [get_ports { ja[1] }];
+# ja[2]   | Y16       | P2_16    | Output    | Pmod JA2 output
+# set_property -dict { PACKAGE_PIN Y16 IOSTANDARD LVCMOS33 } [get_ports { ja[2] }];
+# ja[3]   | Y17       | P2_17    | Output    | Pmod JA3 output
+# set_property -dict { PACKAGE_PIN Y17 IOSTANDARD LVCMOS33 } [get_ports { ja[3] }];
+# jb[0]   | W14       | P3_14    | Output    | Pmod JB0 output
+# set_property -dict { PACKAGE_PIN W14 IOSTANDARD LVCMOS33 } [get_ports { jb[0] }];
+# jb[1]   | Y14       | P3_15    | Output    | Pmod JB1 output
+# set_property -dict { PACKAGE_PIN Y14 IOSTANDARD LVCMOS33 } [get_ports { jb[1] }];
 `;
     }
 
@@ -443,6 +507,9 @@ export function AddSourceModal({
                       </option>
                       <option value="esp32-s2-devkitm-1">
                         ESP32-S2 DevKit (Virtual Z7-20)
+                      </option>
+                      <option value="frdm_mcxa156">
+                        NXP FRDM-MCXA156 (Z7-20 Pins + Port/Pin Comments)
                       </option>
                       <option value="real_fpga">Real FPGA (Custom Pins)</option>
                     </select>

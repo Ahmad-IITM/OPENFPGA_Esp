@@ -601,3 +601,84 @@ pub fn evaluate_hdl_outputs_for_forces(wf: &mut WaveformData, hdl_source: &str, 
         });
     }
 }
+
+/// Evaluate concurrent combinational HDL assignments (`<=` in VHDL, `assign =` in Verilog)
+/// at a single point in time for live Mock HIL / Virtual Board evaluation.
+pub fn evaluate_hdl_combinational_point(
+    hdl_source: &str,
+    file_ext: &str,
+    inputs: &std::collections::HashMap<String, u32>,
+) -> std::collections::HashMap<String, u32> {
+    let ext = file_ext.trim_start_matches('.').to_ascii_lowercase();
+    let is_vhdl = ext == "vhd" || ext == "vhdl";
+
+    let stripped = if is_vhdl {
+        hdl_source
+            .lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        hdl_source
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let mut env: std::collections::HashMap<String, (u32, usize)> = std::collections::HashMap::new();
+    for (k, &v) in inputs {
+        env.insert(k.clone(), (v, 1));
+        env.insert(k.to_ascii_lowercase(), (v, 1));
+    }
+
+    let mut outputs = std::collections::HashMap::new();
+    for stmt in stripped.split(';') {
+        let s = stmt.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let parsed = if is_vhdl {
+            s.split_once("<=").and_then(|(lhs, rhs)| {
+                let target = lhs.split_whitespace().last().unwrap_or("").trim();
+                let expr = rhs.trim();
+                if !target.is_empty() && !expr.is_empty() && !target.eq_ignore_ascii_case("begin") {
+                    Some((target.to_string(), expr.to_string()))
+                } else {
+                    None
+                }
+            })
+        } else {
+            s.strip_prefix("assign")
+                .or_else(|| s.find("assign ").map(|idx| &s[idx + 7..]))
+                .and_then(|rest| rest.split_once('='))
+                .and_then(|(lhs, rhs)| {
+                    let target = lhs.trim();
+                    let expr = rhs.trim();
+                    if !target.is_empty() && !expr.is_empty() {
+                        Some((target.to_string(), expr.to_string()))
+                    } else {
+                        None
+                    }
+                })
+        };
+
+        if let Some((target, expr)) = parsed {
+            let toks = tokenize_hdl_expr(&expr, is_vhdl);
+            if !toks.is_empty() {
+                let mut parser = ExprParser {
+                    toks: &toks,
+                    pos: 0,
+                    env: &env,
+                };
+                let val = parser.parse_or().unwrap_or(0) & 1;
+                env.insert(target.clone(), (val, 1));
+                env.insert(target.to_ascii_lowercase(), (val, 1));
+                outputs.insert(target.to_ascii_lowercase(), val);
+                outputs.insert(target, val);
+            }
+        }
+    }
+
+    outputs
+}

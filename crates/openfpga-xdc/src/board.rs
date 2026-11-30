@@ -274,3 +274,240 @@ pub fn parse_direct_gpio(pin: &str) -> Option<u8> {
     let num_str = upper.strip_prefix("GPIO")?;
     num_str.parse::<u8>().ok()
 }
+
+/// Static pin mapping entry from a Z7-20 package pin to an NXP FRDM-MCXA156 (`MCXA156VLL`) GPIO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrdmPinEntry {
+    pub package_pin: &'static str,
+    pub peripheral: VirtualPeripheral,
+    pub mcxa_port: u8,
+    pub mcxa_pin: u8,
+    pub mcxa_label: &'static str,
+    pub active_low: bool,
+    pub notes: &'static str,
+}
+
+/// Complete Virtual Z7-20 package-pin to safe NXP FRDM-MCXA156 (`MCXA156VLL`) GPIO mapping table.
+/// Excludes `P0_0`/`P0_1` (SWD) and `P0_2`/`P0_3` (LPUART0 MCU-Link VCOM).
+pub const FRDM_MCXA156_PIN_MAP: &[FrdmPinEntry] = &[
+    FrdmPinEntry {
+        package_pin: "H16",
+        peripheral: VirtualPeripheral::SysClk,
+        mcxa_port: 3,
+        mcxa_pin: 1,
+        mcxa_label: "P3_1",
+        active_low: false,
+        notes: "Optional clock/tick indicator output",
+    },
+    FrdmPinEntry {
+        package_pin: "M20",
+        peripheral: VirtualPeripheral::Sw0,
+        mcxa_port: 1,
+        mcxa_pin: 8,
+        mcxa_label: "P1_8",
+        active_low: false,
+        notes: "Arduino D0 / GPIO input",
+    },
+    FrdmPinEntry {
+        package_pin: "M19",
+        peripheral: VirtualPeripheral::Sw1,
+        mcxa_port: 1,
+        mcxa_pin: 9,
+        mcxa_label: "P1_9",
+        active_low: false,
+        notes: "Arduino D1 / GPIO input",
+    },
+    FrdmPinEntry {
+        package_pin: "D19",
+        peripheral: VirtualPeripheral::Btn0,
+        mcxa_port: 1,
+        mcxa_pin: 7,
+        mcxa_label: "P1_7",
+        active_low: true,
+        notes: "On-board SW2 push button (active-low normalized in HAL)",
+    },
+    FrdmPinEntry {
+        package_pin: "D20",
+        peripheral: VirtualPeripheral::Btn1,
+        mcxa_port: 3,
+        mcxa_pin: 29,
+        mcxa_label: "P3_29",
+        active_low: true,
+        notes: "On-board SW3 push button (active-low normalized in HAL)",
+    },
+    FrdmPinEntry {
+        package_pin: "L20",
+        peripheral: VirtualPeripheral::Btn2,
+        mcxa_port: 1,
+        mcxa_pin: 4,
+        mcxa_label: "P1_4",
+        active_low: false,
+        notes: "GPIO input",
+    },
+    FrdmPinEntry {
+        package_pin: "L19",
+        peripheral: VirtualPeripheral::Btn3,
+        mcxa_port: 1,
+        mcxa_pin: 5,
+        mcxa_label: "P1_5",
+        active_low: false,
+        notes: "GPIO input",
+    },
+    FrdmPinEntry {
+        package_pin: "R14",
+        peripheral: VirtualPeripheral::Ld0,
+        mcxa_port: 2,
+        mcxa_pin: 0,
+        mcxa_label: "P2_0",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "P14",
+        peripheral: VirtualPeripheral::Ld1,
+        mcxa_port: 2,
+        mcxa_pin: 1,
+        mcxa_label: "P2_1",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "N16",
+        peripheral: VirtualPeripheral::Ld2,
+        mcxa_port: 2,
+        mcxa_pin: 2,
+        mcxa_label: "P2_2",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "M14",
+        peripheral: VirtualPeripheral::Ld3,
+        mcxa_port: 2,
+        mcxa_pin: 3,
+        mcxa_label: "P2_3",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "N15",
+        peripheral: VirtualPeripheral::Ld4R,
+        mcxa_port: 3,
+        mcxa_pin: 12,
+        mcxa_label: "P3_12",
+        active_low: true,
+        notes: "On-board RGB LED Red (active-low normalized in HAL)",
+    },
+    FrdmPinEntry {
+        package_pin: "G17",
+        peripheral: VirtualPeripheral::Ld4G,
+        mcxa_port: 3,
+        mcxa_pin: 13,
+        mcxa_label: "P3_13",
+        active_low: true,
+        notes: "On-board RGB LED Green (active-low normalized in HAL)",
+    },
+    FrdmPinEntry {
+        package_pin: "L15",
+        peripheral: VirtualPeripheral::Ld4B,
+        mcxa_port: 3,
+        mcxa_pin: 0,
+        mcxa_label: "P3_0",
+        active_low: true,
+        notes: "On-board RGB LED Blue (active-low normalized in HAL)",
+    },
+    FrdmPinEntry {
+        package_pin: "M15",
+        peripheral: VirtualPeripheral::Ld5R,
+        mcxa_port: 2,
+        mcxa_pin: 4,
+        mcxa_label: "P2_4",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "L14",
+        peripheral: VirtualPeripheral::Ld5G,
+        mcxa_port: 2,
+        mcxa_pin: 5,
+        mcxa_label: "P2_5",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "G14",
+        peripheral: VirtualPeripheral::Ld5B,
+        mcxa_port: 2,
+        mcxa_pin: 6,
+        mcxa_label: "P2_6",
+        active_low: false,
+        notes: "GPIO output",
+    },
+    FrdmPinEntry {
+        package_pin: "Y18",
+        peripheral: VirtualPeripheral::PmodJa0,
+        mcxa_port: 2,
+        mcxa_pin: 12,
+        mcxa_label: "P2_12",
+        active_low: false,
+        notes: "Pmod JA0 output",
+    },
+    FrdmPinEntry {
+        package_pin: "Y19",
+        peripheral: VirtualPeripheral::PmodJa1,
+        mcxa_port: 2,
+        mcxa_pin: 13,
+        mcxa_label: "P2_13",
+        active_low: false,
+        notes: "Pmod JA1 output",
+    },
+    FrdmPinEntry {
+        package_pin: "Y16",
+        peripheral: VirtualPeripheral::PmodJa2,
+        mcxa_port: 2,
+        mcxa_pin: 16,
+        mcxa_label: "P2_16",
+        active_low: false,
+        notes: "Pmod JA2 output",
+    },
+    FrdmPinEntry {
+        package_pin: "Y17",
+        peripheral: VirtualPeripheral::PmodJa3,
+        mcxa_port: 2,
+        mcxa_pin: 17,
+        mcxa_label: "P2_17",
+        active_low: false,
+        notes: "Pmod JA3 output",
+    },
+    FrdmPinEntry {
+        package_pin: "W14",
+        peripheral: VirtualPeripheral::PmodJb0,
+        mcxa_port: 3,
+        mcxa_pin: 14,
+        mcxa_label: "P3_14",
+        active_low: false,
+        notes: "Pmod JB0 output",
+    },
+    FrdmPinEntry {
+        package_pin: "Y14",
+        peripheral: VirtualPeripheral::PmodJb1,
+        mcxa_port: 3,
+        mcxa_pin: 15,
+        mcxa_label: "P3_15",
+        active_low: false,
+        notes: "Pmod JB1 output",
+    },
+];
+
+/// Look up a Z7-20 package pin (case-insensitive) in [`FRDM_MCXA156_PIN_MAP`].
+pub fn lookup_frdm_mcxa156_pin(package_pin: &str) -> Option<FrdmPinEntry> {
+    FRDM_MCXA156_PIN_MAP
+        .iter()
+        .copied()
+        .find(|entry| entry.package_pin.eq_ignore_ascii_case(package_pin))
+}
+
+/// Return `true` when `(port, pin)` is reserved on FRDM-MCXA156 (`P0_0/P0_1` SWD or `P0_2/P0_3` LPUART0 VCOM).
+pub const fn is_frdm_reserved_pin(port: u8, pin: u8) -> bool {
+    port == 0 && pin <= 3
+}

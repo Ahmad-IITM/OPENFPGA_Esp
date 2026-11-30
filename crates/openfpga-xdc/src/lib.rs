@@ -5,9 +5,105 @@ pub mod drc;
 pub mod parser;
 
 pub use board::{
-    classify_esp32_gpio, lookup_z720_pin, parse_direct_gpio, Esp32GpioClass, PinDirection,
-    VirtualPeripheral, Z720PinEntry, Z720_PIN_MAP,
+    classify_esp32_gpio, is_frdm_reserved_pin, lookup_frdm_mcxa156_pin, lookup_z720_pin,
+    parse_direct_gpio, Esp32GpioClass, FrdmPinEntry, PinDirection, VirtualPeripheral,
+    Z720PinEntry, FRDM_MCXA156_PIN_MAP, Z720_PIN_MAP,
 };
+
+/// Supported constraint template presets for Z7-20 and custom FPGA targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XdcTemplateKind {
+    Esp32S3DevKit,
+    Esp32S2DevKit,
+    FrdmMcxa156,
+    RealFpga,
+}
+
+/// Generate a commented-out (inactive by default) `.xdc` constraint template for `kind`.
+pub fn generate_xdc_template(kind: XdcTemplateKind, design_name: &str) -> String {
+    let clean = if design_name.trim().is_empty() {
+        "my_module"
+    } else {
+        design_name.trim()
+    };
+    match kind {
+        XdcTemplateKind::FrdmMcxa156 => {
+            let mut out = format!(
+                "# ==============================================================================\n\
+                 # OpenFPGA-ESP Virtual Z7-20 <-> NXP FRDM-MCXA156 (MCXA156VLL) Pinout Reference\n\
+                 # Design: {clean}.xdc\n\
+                 # ==============================================================================\n\
+                 # Uncomment ONLY the constraints your design uses (SWD P0_0/P0_1 & VCOM P0_2/P0_3 excluded).\n\
+                 #\n\
+                 # Control | Z7-20 Pin | FRDM Pin | Direction | Notes\n\
+                 # --------+-----------+----------+-----------+----------------------------------\n"
+            );
+            for entry in FRDM_MCXA156_PIN_MAP {
+                let (port_hint, dir_label) = match entry.peripheral {
+                    VirtualPeripheral::SysClk => ("sysclk", "Clock"),
+                    VirtualPeripheral::Sw0 => ("sw[0]", "Input"),
+                    VirtualPeripheral::Sw1 => ("sw[1]", "Input"),
+                    VirtualPeripheral::Btn0 => ("btn[0]", "Input"),
+                    VirtualPeripheral::Btn1 => ("btn[1]", "Input"),
+                    VirtualPeripheral::Btn2 => ("btn[2]", "Input"),
+                    VirtualPeripheral::Btn3 => ("btn[3]", "Input"),
+                    VirtualPeripheral::Ld0 => ("ld[0]", "Output"),
+                    VirtualPeripheral::Ld1 => ("ld[1]", "Output"),
+                    VirtualPeripheral::Ld2 => ("ld[2]", "Output"),
+                    VirtualPeripheral::Ld3 => ("ld[3]", "Output"),
+                    VirtualPeripheral::Ld4R => ("ld4_r", "Output"),
+                    VirtualPeripheral::Ld4G => ("ld4_g", "Output"),
+                    VirtualPeripheral::Ld4B => ("ld4_b", "Output"),
+                    VirtualPeripheral::Ld5R => ("ld5_r", "Output"),
+                    VirtualPeripheral::Ld5G => ("ld5_g", "Output"),
+                    VirtualPeripheral::Ld5B => ("ld5_b", "Output"),
+                    VirtualPeripheral::PmodJa0 => ("ja[0]", "Output"),
+                    VirtualPeripheral::PmodJa1 => ("ja[1]", "Output"),
+                    VirtualPeripheral::PmodJa2 => ("ja[2]", "Output"),
+                    VirtualPeripheral::PmodJa3 => ("ja[3]", "Output"),
+                    VirtualPeripheral::PmodJb0 => ("jb[0]", "Output"),
+                    VirtualPeripheral::PmodJb1 => ("jb[1]", "Output"),
+                };
+                out.push_str(&format!(
+                    "# {:<7} | {:<9} | {:<8} | {:<9} | {}\n",
+                    port_hint, entry.package_pin, entry.mcxa_label, dir_label, entry.notes
+                ));
+                out.push_str(&format!(
+                    "# set_property -dict {{ PACKAGE_PIN {} IOSTANDARD LVCMOS33 }} [get_ports {{ {} }}];\n",
+                    entry.package_pin, port_hint
+                ));
+                if entry.peripheral == VirtualPeripheral::SysClk {
+                    out.push_str(
+                        "# create_clock -add -name sys_clk_pin -period 8.00 -waveform {0 4} [get_ports { sysclk }];\n",
+                    );
+                }
+            }
+            out
+        }
+        XdcTemplateKind::RealFpga => format!(
+            "# ==============================================================================\n\
+             # OpenFPGA-ESP Real FPGA Custom Constraints ({clean}.xdc)\n\
+             # ==============================================================================\n\
+             # set_property -dict {{ PACKAGE_PIN W5 IOSTANDARD LVCMOS33 }} [get_ports {{ sysclk }}];\n\
+             # create_clock -add -name sys_clk_pin -period 10.00 -waveform {{0 5}} [get_ports {{ sysclk }}];\n"
+        ),
+        XdcTemplateKind::Esp32S2DevKit | XdcTemplateKind::Esp32S3DevKit => {
+            let label = if kind == XdcTemplateKind::Esp32S2DevKit {
+                "ESP32-S2 DevKit"
+            } else {
+                "ESP32-S3 N16R8"
+            };
+            format!(
+                "# ==============================================================================\n\
+                 # OpenFPGA-ESP Virtual Z7-20 <-> {label} Pinout Reference ({clean}.xdc)\n\
+                 # ==============================================================================\n\
+                 # set_property -dict {{ PACKAGE_PIN M20 IOSTANDARD LVCMOS33 }} [get_ports {{ sw[0] }}];\n\
+                 # set_property -dict {{ PACKAGE_PIN M19 IOSTANDARD LVCMOS33 }} [get_ports {{ sw[1] }}];\n\
+                 # set_property -dict {{ PACKAGE_PIN R14 IOSTANDARD LVCMOS33 }} [get_ports {{ ld[0] }}];\n"
+            )
+        }
+    }
+}
 pub use drc::{
     validate_statements, validate_statements_with_mode, validate_xdc, validate_xdc_with_mode,
     BitmaskEntry, ClockConstraint, DrcDiagnostic, DrcErrorKind, DrcReport, DrcWarningKind,
@@ -245,5 +341,40 @@ set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports { ja[0] }]
         assert_eq!(active.auto_telemetry_outputs.len(), 2);
         assert_eq!(active.auto_telemetry_outputs[0].esp32_gpio, 8);
         assert_eq!(active.auto_telemetry_outputs[1].esp32_gpio, 21);
+    }
+
+    #[test]
+    fn frdm_mcxa156_pin_map_and_xdc_template_have_no_collisions_or_reserved_pins() {
+        use std::collections::HashSet;
+        let mut z720_pins = HashSet::new();
+        let mut mcxa_pins = HashSet::new();
+
+        assert_eq!(FRDM_MCXA156_PIN_MAP.len(), 23);
+        for entry in FRDM_MCXA156_PIN_MAP {
+            assert!(
+                z720_pins.insert(entry.package_pin),
+                "duplicate Z7-20 pin {}",
+                entry.package_pin
+            );
+            assert!(
+                mcxa_pins.insert((entry.mcxa_port, entry.mcxa_pin)),
+                "duplicate FRDM-MCXA156 pin {}",
+                entry.mcxa_label
+            );
+            assert!(
+                !is_frdm_reserved_pin(entry.mcxa_port, entry.mcxa_pin),
+                "FRDM pin {} overlaps SWD/LPUART0 reserved pins",
+                entry.mcxa_label
+            );
+        }
+
+        let xdc = generate_xdc_template(XdcTemplateKind::FrdmMcxa156, "my_design");
+        assert!(xdc.contains("FRDM-MCXA156"));
+        assert!(xdc.contains("P1_8"));
+        assert!(xdc.contains("P3_12"));
+        // All constraints commented out by default -> 0 active bindings
+        let report = validate_xdc(&xdc).unwrap();
+        assert!(report.is_valid());
+        assert!(report.bindings.is_empty());
     }
 }

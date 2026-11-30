@@ -132,15 +132,19 @@ export function TopStatusBar({
   const autoHintMatches =
     (selectedPortInfo?.detected_esp_model === "Esp32S2DevKit" &&
       espModel === "esp32-s2-devkitm-1") ||
+    (selectedPortInfo?.detected_esp_model === "FrdmMcxa156" &&
+      espModel === "frdm_mcxa156") ||
     (selectedPortInfo?.detected_esp_model === "Esp32S3DevKit" &&
       espModel === "esp32-s3-devkitc-1");
 
   const flashDisabled = !esp32Detected || !selectedPort || flashBusy;
   const flashTitle = !esp32Detected
-    ? "Connect an ESP32-S3 or ESP32-S2 over USB to enable flashing"
+    ? "Connect an ESP32-S3, ESP32-S2, or NXP FRDM-MCXA156 over USB to enable flashing"
     : !selectedPort
-      ? "Select an ESP32 COM port to flash"
-      : "Generate CXXRTL + pin_map.h and flash ESP32";
+      ? "Select a target COM port to flash"
+      : espModel === "frdm_mcxa156"
+        ? "Generate CXXRTL + pin_map.h and flash NXP FRDM-MCXA156 via MCU-Link"
+        : "Generate CXXRTL + pin_map.h and flash ESP32";
 
   return (
     <header className="flex shrink-0 flex-col border-b border-[#C8CDD2] bg-[#F0F0F0] select-none">
@@ -241,6 +245,7 @@ export function TopStatusBar({
             className="shrink-0 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
           >
             <option value="esp32_hil">ESP32 HIL</option>
+            <option value="virtual_board">Virtual Board Only</option>
             <option value="real_fpga">Real FPGA (JTAG)</option>
           </select>
         </div>
@@ -375,6 +380,7 @@ export function TopStatusBar({
             >
               <option value="esp32-s3-devkitc-1">ESP32-S3 DevKit</option>
               <option value="esp32-s2-devkitm-1">ESP32-S2 DevKit</option>
+              <option value="frdm_mcxa156">NXP FRDM-MCXA156</option>
             </select>
             {autoHintMatches && (
               <span
@@ -386,11 +392,18 @@ export function TopStatusBar({
             )}
           </div>
 
-          <label className="flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] text-[#1E1E1E]">
+          <label
+            title={
+              targetMode === "virtual_board"
+                ? "Virtual Board Only always runs in software without an ESP32 connected"
+                : "When unchecked (ESP32 only), physical inputs are locked on the Virtual Board and outputs mirror on both. When checked (ESP32 + Mock HIL), every button gets an Unlock toggle so Virtual Board inputs can override ESP32."
+            }
+            className="flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] text-[#1E1E1E]"
+          >
             <input
               type="checkbox"
-              checked={mockMode}
-              disabled={connected}
+              checked={targetMode === "virtual_board" ? true : mockMode}
+              disabled={connected || targetMode === "virtual_board"}
               onChange={(e) => onToggleMockMode(e.target.checked)}
               className="accent-[#0066B8]"
             />
@@ -441,7 +454,11 @@ export function TopStatusBar({
             className="flex shrink-0 items-center gap-1 rounded border border-[#B25E00]/50 bg-[#FFF4E5] px-2.5 py-0.5 text-[11px] font-medium text-[#B25E00] hover:bg-[#FFE8CC] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Zap className="h-3 w-3" />
-            {flashBusy ? "Flashing..." : "Flash ESP"}
+            {flashBusy
+              ? "Flashing..."
+              : espModel === "frdm_mcxa156"
+                ? "Flash Target"
+                : "Flash ESP"}
           </button>
 
           <button

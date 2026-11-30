@@ -18,7 +18,8 @@ Complete illustrated guide to designing, simulating, constraining, flashing, and
 6. [ESP32-S3 / ESP32-S2 HIL Flashing & Live Control](#6-esp32-s3--esp32-s2-hil-flashing--live-control)
 7. [4-Pane ILA / VLA Waveform & Force Stimulus Guide](#7-4-pane-ila--vla-waveform--force-stimulus-guide)
 8. [Real FPGA JTAG Programming](#8-real-fpga-jtag-programming)
-9. [Troubleshooting](#9-troubleshooting)
+9. [NXP FRDM-MCXA156 Setup & Pin Mapping](#9-nxp-frdm-mcxa156-setup--pin-mapping)
+10. [Troubleshooting](#10-troubleshooting)
 
 ---
 
@@ -242,7 +243,22 @@ flowchart LR
 
 ---
 
-## 9. Troubleshooting
+## 9. NXP FRDM-MCXA156 Setup & Pin Mapping
+
+OpenFPGA-ESP **v1.1.0** adds full support for the **NXP FRDM-MCXA156** (`MCXA156VLL`, ARM Cortex-M33 @ 96 MHz, 1 MB Flash, 128 KB SRAM) alongside ESP32-S3 and ESP32-S2:
+
+1. **MCU-Link Detection (`VID 0x1FC9`)**: Connect the FRDM-MCXA156 MCU-Link USB port. OpenFPGA-ESP automatically detects the **MCU-Link VCom Port** (`VID 0x1FC9`, `CMSIS-DAP`, `MCXA156`) and selects **NXP FRDM-MCXA156** in the board dropdown.
+2. **Commented `.xdc` Activation**: Create a constraints file using the **`NXP FRDM-MCXA156 (Z7-20 Pins + Port/Pin Comments)`** preset. All lines start commented out (`#`)—uncomment only the Z7-20 pins your design uses (`P0_0`/`P0_1` SWD and `P0_2`/`P0_3` LPUART0 VCOM are excluded):
+   - `sysclk` (`H16`) → `P3_1` | `sw[0..1]` (`M20`, `M19`) → `P1_8`, `P1_9`
+   - `btn[0..1]` (`D19`, `D20`) → `P1_7` (SW2), `P3_29` (SW3, active-low normalized in HAL) | `btn[2..3]` (`L20`, `L19`) → `P1_4`, `P1_5`
+   - `ld[0..3]` (`R14`, `P14`, `N16`, `M14`) → `P2_0`–`P2_3` | `ld4_r/g/b` (`N15`, `G17`, `L15`) → `P3_12`, `P3_13`, `P3_0` (on-board RGB, active-low normalized)
+   - `ld5_r/g/b` (`M15`, `L14`, `G14`) → `P2_4`–`P2_6` | `ja[0..3]` → `P2_12`, `P2_13`, `P2_16`, `P2_17` | `jb[0..1]` → `P3_14`, `P3_15`
+3. **Mixed Physical + Virtual Inputs & Mirrored Outputs**: Uncommented inputs read physical FRDM-MCXA156 pins (`HW_INPUT_MASK`), while commented/unmapped or unlocked inputs (`Unlock` toggle in **Mock HIL** mixed mode) read from the Virtual Z7-20 Board (`virtual_override_mask`). Physical LEDs (`HW_OUTPUT_MASK`), Virtual Board LEDs, and the 1024-sample SRAM HLA buffer mirror the exact same `out_word`.
+4. **Flashing & 1024-Sample HLA/VLA**: Click **Flash Target** (requires `arm-none-eabi-g++` + `pyocd` / NXP `LinkServer`, or PlatformIO Zephyr) and run **HLA** captures up to **1024 samples** (`ILA_PROBES`, `ILA_CFG`, `ILA_ARM`, `ILA_IMM`, `ILA_DUMP`) in MCXA156's 128 KB SRAM with zero external wiring.
+
+---
+
+## 10. Troubleshooting
 
 | Issue | Resolution |
 | :--- | :--- |

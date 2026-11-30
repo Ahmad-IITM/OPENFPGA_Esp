@@ -235,7 +235,10 @@ pub fn validate_statements_with_mode(
                     let lower_port = prop.port_name.to_ascii_lowercase();
                     let direction = if lower_port.contains("clk") {
                         PinDirection::Clock
-                    } else if lower_port.contains("led") || lower_port.contains("out") {
+                    } else if lower_port.contains("led")
+                        || lower_port.starts_with("ld")
+                        || lower_port.contains("out")
+                    {
                         PinDirection::Output
                     } else {
                         PinDirection::Input

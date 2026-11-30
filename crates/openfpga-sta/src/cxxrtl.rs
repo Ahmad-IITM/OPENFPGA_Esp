@@ -1,6 +1,6 @@
 //! Companion `pin_map.h` header generation for ESP32-S3 CXXRTL HIL firmware.
 
-use openfpga_xdc::{DrcReport, PinControlMode, PinDirection};
+use openfpga_xdc::{lookup_frdm_mcxa156_pin, DrcReport, PinControlMode, PinDirection};
 
 /// Generate a C++ `pin_map.h` header from the active [`DrcReport`] binding
 /// Z7-20 ports to ESP32-S3 GPIOs and `PhysicalLocked` flags.
@@ -33,32 +33,59 @@ pub fn generate_pin_map_header(drc: &DrcReport, top_module: &str) -> String {
     out.push_str("    bool is_output;\n");
     out.push_str("    bool is_physical_locked;\n");
     out.push_str("    int8_t bit_index;\n");
+    out.push_str("    uint8_t mcxa_port;\n");
+    out.push_str("    uint8_t mcxa_pin;\n");
+    out.push_str("    bool mcxa_active_low;\n");
     out.push_str("};\n\n");
 
     let mut physical_input_mask: u16 = 0;
+    let mut physical_output_mask: u16 = 0;
     out.push_str("static constexpr OpenFpgaPinBinding OPENFPGA_PIN_BINDINGS[] = {\n");
     for b in &drc.bindings {
         let is_output = b.direction == PinDirection::Output;
         let is_phys = b.control_mode == PinControlMode::PhysicalLocked;
         let bit_idx = b.bit_index.map(|v| v as i8).unwrap_or(-1);
+        let (mcxa_port, mcxa_pin, mcxa_active_low) = lookup_frdm_mcxa156_pin(&b.package_pin)
+            .map(|e| (e.mcxa_port, e.mcxa_pin, e.active_low))
+            .unwrap_or((0xFF, 0xFF, false));
         if is_phys && !is_output {
             if let Some(bit) = b.bit_index {
                 if bit < 16 {
                     physical_input_mask |= 1u16 << bit;
                 }
             }
+        } else if is_output {
+            if let Some(bit) = b.bit_index {
+                if bit < 16 {
+                    physical_output_mask |= 1u16 << bit;
+                }
+            }
         }
         out.push_str(&format!(
-            "    {{ \"{}\", \"{}\", {}, {}, {}, {} }},\n",
-            b.port_name, b.package_pin, b.esp32_gpio, is_output, is_phys, bit_idx
+            "    {{ \"{}\", \"{}\", {}, {}, {}, {}, {}, {}, {} }},\n",
+            b.port_name,
+            b.package_pin,
+            b.esp32_gpio,
+            is_output,
+            is_phys,
+            bit_idx,
+            mcxa_port,
+            mcxa_pin,
+            mcxa_active_low
         ));
     }
     if drc.bindings.is_empty() {
-        out.push_str("    { \"\", \"\", 0, false, false, -1 }\n");
+        out.push_str("    { \"\", \"\", 0, false, false, -1, 255, 255, false }\n");
     }
     out.push_str("};\n\n");
     out.push_str(&format!(
         "static constexpr uint16_t OPENFPGA_PHYSICAL_INPUT_MASK = 0x{physical_input_mask:04X};\n"
+    ));
+    out.push_str(&format!(
+        "static constexpr uint16_t HW_INPUT_MASK = 0x{physical_input_mask:04X};\n"
+    ));
+    out.push_str(&format!(
+        "static constexpr uint16_t HW_OUTPUT_MASK = 0x{physical_output_mask:04X};\n"
     ));
 
     out

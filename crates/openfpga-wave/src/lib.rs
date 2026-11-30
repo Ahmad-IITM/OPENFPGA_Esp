@@ -11,8 +11,8 @@ pub use ila::{
 };
 pub use sim::{run_testbench, run_testbench_with_tools, SimulationResult};
 pub use stimulus::{
-    evaluate_hdl_outputs_for_forces, generate_forced_stimulus_vcd, ForceRadix, ForceSpec,
-    SignalForce, SimulationConfig,
+    evaluate_hdl_combinational_point, evaluate_hdl_outputs_for_forces,
+    generate_forced_stimulus_vcd, ForceRadix, ForceSpec, SignalForce, SimulationConfig,
 };
 pub use vcd::{parse_vcd, WaveError, WaveRadix, WaveSignal, WaveformData};
 

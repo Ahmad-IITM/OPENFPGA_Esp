@@ -39,11 +39,43 @@ pub fn resolve_hil_input_bit(
     }
 }
 
+/// Resolve the full 16-bit effective input word (`eff_in`) before `design.step()`:
+/// - Bits with `hw_input_mask == 1` and `virtual_override_mask == 0` read from `physical_in`.
+/// - Bits with `hw_input_mask == 0` or `virtual_override_mask == 1` read from `virtual_in`.
+pub const fn resolve_mixed_input_word(
+    hw_input_mask: u16,
+    physical_in: u16,
+    virtual_in: u16,
+    virtual_override_mask: u16,
+) -> u16 {
+    let hw_active = hw_input_mask & !virtual_override_mask;
+    (physical_in & hw_active) | (virtual_in & !hw_active)
+}
+
+/// Clear the specified override bits (`VIRT_REL <bit_mask>`), handing them back to physical GPIO control.
+pub const fn release_override_bits(current_override_mask: u16, release_mask: u16) -> u16 {
+    current_override_mask & !release_mask
+}
+
+/// Clear all override bits (`VIRT_REL_ALL`).
+pub const fn release_all_overrides() -> u16 {
+    0
+}
+
+/// Compute mirrored outputs after `design.step()`:
+/// returns `(physical_gpio_out, virtual_and_hla_out)` where physical GPIOs only drive
+/// active uncommented bits in `hw_output_mask`, while the full `out_word` is streamed
+/// to both the Virtual Board and the 1024-sample HLA ring buffer.
+pub const fn compute_mirrored_outputs(out_word: u16, hw_output_mask: u16) -> (u16, u16) {
+    (out_word & hw_output_mask, out_word)
+}
+
 pub use flash::{
     add_dirs_to_user_path, apply_isolated_python_env, check_pio_toolchain, detect_flash_tool,
-    detect_real_pythons, install_pio_toolchain, install_pio_with_python_exe,
-    install_python_from_installer, isolated_pio_core_dir, resolve_pio_executable,
-    resolve_system_pio_executable, run_esp32_flash, EspModel, FlashError, FlashTool, PioStatus,
+    detect_frdm_flash_tool, detect_real_pythons, install_pio_toolchain,
+    install_pio_with_python_exe, install_python_from_installer, isolated_pio_core_dir,
+    resolve_pio_executable, resolve_system_pio_executable, run_esp32_flash,
+    run_frdm_mcxa156_flash, EspModel, FlashError, FlashTool, FrdmFlashTool, PioStatus,
 };
 pub use fpga::{
     detect_jtag_devices, parse_openfpgaloader_detect, program_fpga_bitstream, FpgaDetectResult,
@@ -272,5 +304,34 @@ set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld0 }]
             false,
             None
         ));
+    }
+
+    #[test]
+    fn mixed_hw_input_mask_override_and_mirrored_outputs() {
+        // Bits 0,1 are physical (.xdc uncommented); bits 2,3 are pinless virtual
+        let hw_input_mask = 0b0011u16;
+        let physical_in = 0b0001u16; // bit0=1, bit1=0
+        let virtual_in = 0b1110u16; // bit1=1, bit2=1, bit3=1
+
+        // Override bit 1 to virtual while keeping bit 0 on physical GPIO
+        let override_mask = 0b0010u16;
+        let eff_in = resolve_mixed_input_word(hw_input_mask, physical_in, virtual_in, override_mask);
+        assert_eq!(eff_in, 0b1111u16);
+
+        // Release bit 1 via VIRT_REL -> bit 1 returns to physical_in (0)
+        let released = release_override_bits(override_mask, 0b0010);
+        assert_eq!(released, 0);
+        let eff_after_rel = resolve_mixed_input_word(hw_input_mask, physical_in, virtual_in, released);
+        assert_eq!(eff_after_rel, 0b1101u16);
+
+        // VIRT_REL_ALL clears all overrides
+        assert_eq!(release_all_overrides(), 0);
+
+        // Mirrored outputs: physical GPIOs only drive HW_OUTPUT_MASK, Virtual+HLA see full out_word
+        let out_word = 0b1010_0101u16;
+        let hw_output_mask = 0b0000_1111u16;
+        let (phys_out, virt_hla_out) = compute_mirrored_outputs(out_word, hw_output_mask);
+        assert_eq!(phys_out, 0b0000_0101u16);
+        assert_eq!(virt_hla_out, out_word);
     }
 }

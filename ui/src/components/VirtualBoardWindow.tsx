@@ -12,7 +12,7 @@ import {
   StepForward,
 } from "lucide-react";
 import { VirtualZ720Board } from "./VirtualZ720Board";
-import type { DeviceTelemetryFrame, DrcReport } from "../types";
+import type { DeviceTelemetryFrame, DrcReport, TargetMode } from "../types";
 
 export function VirtualBoardWindow() {
   const [drc, setDrc] = useState<DrcReport | null>(null);
@@ -24,6 +24,9 @@ export function VirtualBoardWindow() {
   const [clockControl, setClockControl] = useState(1);
   const [calibrateMode, setCalibrateMode] = useState(false);
   const [pinDrawerOpen, setPinDrawerOpen] = useState(true);
+  const [mockMode, setMockMode] = useState(false);
+  const [targetMode, setTargetMode] = useState<TargetMode>("esp32_hil");
+  const [overrideMask, setOverrideMask] = useState(0);
 
   useEffect(() => {
     invoke<DrcReport | null>("get_active_drc")
@@ -31,6 +34,26 @@ export function VirtualBoardWindow() {
         if (res) setDrc(res);
       })
       .catch(() => {});
+
+    invoke<boolean>("get_mock_mode")
+      .then((m) => setMockMode(Boolean(m)))
+      .catch(() => {});
+
+    invoke<TargetMode>("get_target_mode")
+      .then((t) => setTargetMode(t))
+      .catch(() => {});
+
+    const unlistenHilMode = listen<boolean>("hil-mode-changed", (e) => {
+      setMockMode(Boolean(e.payload));
+    });
+
+    const unlistenTargetMode = listen<TargetMode>("target-mode-changed", (e) => {
+      setTargetMode(e.payload);
+    });
+
+    const unlistenOverride = listen<number>("virtual-override-changed", (e) => {
+      setOverrideMask(e.payload);
+    });
 
     const unlistenTelem = listen<DeviceTelemetryFrame>("hil-telemetry", (e) => {
       setTelemetry(e.payload);
@@ -58,6 +81,9 @@ export function VirtualBoardWindow() {
       unlistenTelem.then((fn) => fn()).catch(() => {});
       unlistenDrc.then((fn) => fn()).catch(() => {});
       unlistenProject.then((fn) => fn()).catch(() => {});
+      unlistenHilMode.then((fn) => fn()).catch(() => {});
+      unlistenTargetMode.then((fn) => fn()).catch(() => {});
+      unlistenOverride.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -72,6 +98,18 @@ export function VirtualBoardWindow() {
       });
     } catch {
       // Ignore if HIL session is not connected yet
+    }
+  };
+
+  const handleToggleOverrideBit = async (bit: number, nextEnabled: boolean) => {
+    try {
+      const next = await invoke<number>("set_virtual_override", {
+        bitMask: 1 << bit,
+        enabled: nextEnabled,
+      });
+      setOverrideMask(next);
+    } catch {
+      // Ignore if backend unavailable
     }
   };
 
@@ -152,8 +190,12 @@ export function VirtualBoardWindow() {
         drc={drc}
         telemetry={telemetry}
         virtualInputsMask={virtualInputsMask}
+        overrideMask={overrideMask}
         calibrateMode={calibrateMode}
+        mockMode={mockMode}
+        targetMode={targetMode}
         onUpdateInputs={(mask) => sendInputs(mask, clockControl)}
+        onToggleOverrideBit={handleToggleOverrideBit}
       />
 
       {/* Live Pin I/O (ESP32-S3 <-> Z7-20) Mirror Drawer */}
@@ -199,7 +241,12 @@ export function VirtualBoardWindow() {
                   <tbody className="divide-y divide-[#E6E8EB]">
                     {inputBindings.map((b) => {
                       const bit = b.bit_index ?? 0;
-                      const isPhys = b.control_mode === "PhysicalLocked";
+                      const isVirtualOnly = targetMode === "virtual_board";
+                      const isEsp32Only = targetMode === "esp32_hil" && !mockMode;
+                      const isMixedMode = targetMode === "esp32_hil" && mockMode;
+                      const isBoundPhys = !isVirtualOnly && b.control_mode === "PhysicalLocked";
+                      const isOverridden = ((overrideMask >> bit) & 1) === 1;
+                      const isPhys = isBoundPhys && (isEsp32Only || !isOverridden);
                       const val = isPhys
                         ? (physicalInputsMask >> bit) & 1
                         : (virtualInputsMask >> bit) & 1;
@@ -215,11 +262,31 @@ export function VirtualBoardWindow() {
                               className={`rounded px-1 text-[9px] font-semibold ${
                                 isPhys
                                   ? "bg-[#FFF4E5] text-[#B25E00]"
-                                  : "bg-[#F0F0F0] text-[#5A626A]"
+                                  : isMixedMode && isOverridden
+                                    ? "bg-[#E8F1FB] text-[#005299]"
+                                    : "bg-[#F0F0F0] text-[#5A626A]"
                               }`}
                             >
-                              {isPhys ? "ESP32 PHYS" : "Virtual"}
+                              {isPhys
+                                ? `HW GPIO${b.esp32_gpio}`
+                                : isMixedMode && isOverridden
+                                  ? "VIRT (Override)"
+                                  : "VIRT"}
                             </span>
+                            {isMixedMode && isBoundPhys && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleOverrideBit(bit, !isOverridden)}
+                                className="ml-1.5 rounded border border-[#C8CDD2] bg-white px-1 py-0 text-[9px] text-[#0066B8] hover:bg-[#E8F1FB]"
+                                title={
+                                  isOverridden
+                                    ? "Lock back to physical ESP32 GPIO (VIRT_REL)"
+                                    : "Unlock to override ESP32 input from Virtual Board"
+                                }
+                              >
+                                {isOverridden ? "Lock HW" : "Unlock"}
+                              </button>
+                            )}
                           </td>
                           <td className="px-2 py-0.5 text-right">
                             <span

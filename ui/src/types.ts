@@ -269,7 +269,7 @@ export interface RecentProject {
   opened_at: string;
 }
 
-export type TargetMode = "esp32_hil" | "real_fpga";
+export type TargetMode = "esp32_hil" | "virtual_board" | "real_fpga";
 
 export interface FpgaDeviceInfo {
   index: number;
@@ -294,8 +294,8 @@ export interface PioStatus {
   detected_pythons: string[];
 }
 
-export type EspModelId = "esp32-s3-devkitc-1" | "esp32-s2-devkitm-1";
-export type EspModelHint = "Esp32S3DevKit" | "Esp32S2DevKit" | "Auto";
+export type EspModelId = "esp32-s3-devkitc-1" | "esp32-s2-devkitm-1" | "frdm_mcxa156";
+export type EspModelHint = "Esp32S3DevKit" | "Esp32S2DevKit" | "FrdmMcxa156" | "Auto";
 
 export interface DetectedSerialPort {
   port_name: string;

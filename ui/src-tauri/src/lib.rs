@@ -12,7 +12,8 @@ use openfpga_hw::{
     apply_input_arbitration, check_pio_toolchain as hw_check_pio, detect_jtag_devices,
     install_pio_toolchain as hw_install_pio, install_pio_with_python_exe,
     install_python_from_installer, isolated_pio_core_dir, list_esp32_s3_ports,
-    program_fpga_bitstream, run_esp32_flash, ClockControl, DeviceTelemetryFrame, EspModel,
+    program_fpga_bitstream, run_esp32_flash, run_frdm_mcxa156_flash, ClockControl,
+    DeviceTelemetryFrame, EspModel,
     EspPortInfo, FpgaDetectResult, HilSession, HostInputFrame, PioStatus,
 };
 use openfpga_sta::{
@@ -38,6 +39,11 @@ pub struct AppState {
     pub active_drc: Option<DrcReport>,
     pub active_sta: Option<StaReport>,
     pub active_top_module: String,
+    pub active_hdl_source: String,
+    pub active_file_ext: String,
+    pub target_mode: String,
+    pub mock_mode: bool,
+    pub virtual_override_mask: u16,
     pub hil_session: Option<HilSession>,
     pub telemetry_task: Option<tauri::async_runtime::JoinHandle<()>>,
     pub input_seq: u16,
@@ -55,6 +61,8 @@ fn sync_mock_context(guard: &AppState, bump_generation: bool) {
         *ctx = MockProjectContext::from_drc(
             guard.active_drc.as_ref(),
             &guard.active_top_module,
+            &guard.active_hdl_source,
+            &guard.active_file_ext,
             next_gen,
         );
     }
@@ -179,6 +187,8 @@ fn validate_xdc(
     xdc_text: String,
     top_module: Option<String>,
     target_mode: Option<String>,
+    hdl_source: Option<String>,
+    file_ext: Option<String>,
 ) -> Result<DrcReport, String> {
     let mode = parse_target_mode(target_mode.as_deref());
     let report = validate_xdc_with_mode(&xdc_text, mode).map_err(|e| e.to_string())?;
@@ -189,6 +199,12 @@ fn validate_xdc(
             guard.active_top_module = top;
         } else if guard.active_top_module.is_empty() {
             guard.active_top_module = "z720_blinky".to_string();
+        }
+        if let Some(hdl) = hdl_source {
+            guard.active_hdl_source = hdl;
+        }
+        if let Some(ext) = file_ext {
+            guard.active_file_ext = ext;
         }
         sync_mock_context(&guard, false);
     }
@@ -260,18 +276,125 @@ fn list_serial_ports() -> Vec<EspPortInfo> {
 }
 
 #[tauri::command]
+fn get_mock_mode(state: State<'_, SharedState>) -> Result<bool, String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    Ok(guard.mock_mode)
+}
+
+#[tauri::command]
+fn set_mock_mode(app: AppHandle, state: State<'_, SharedState>, mock_mode: bool) -> Result<(), String> {
+    {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.mock_mode = mock_mode;
+    }
+    let _ = app.emit("hil-mode-changed", mock_mode);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_target_mode(state: State<'_, SharedState>) -> Result<String, String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    if guard.target_mode.is_empty() {
+        Ok("esp32_hil".to_string())
+    } else {
+        Ok(guard.target_mode.clone())
+    }
+}
+
+#[tauri::command]
+fn set_target_mode(app: AppHandle, state: State<'_, SharedState>, target_mode: String) -> Result<(), String> {
+    {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.target_mode = target_mode.clone();
+    }
+    let _ = app.emit("target-mode-changed", target_mode);
+    Ok(())
+}
+
+#[tauri::command]
+fn sync_mock_hdl(
+    state: State<'_, SharedState>,
+    hdl_source: String,
+    file_ext: String,
+    top_module: Option<String>,
+) -> Result<(), String> {
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    guard.active_hdl_source = hdl_source;
+    guard.active_file_ext = file_ext;
+    if let Some(top) = top_module {
+        if !top.trim().is_empty() {
+            guard.active_top_module = top;
+        }
+    }
+    sync_mock_context(&guard, false);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_virtual_override(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    bit_mask: u16,
+    enabled: bool,
+) -> Result<u16, String> {
+    let next = {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        if enabled {
+            guard.virtual_override_mask |= bit_mask;
+        } else {
+            guard.virtual_override_mask = openfpga_hw::release_override_bits(
+                guard.virtual_override_mask,
+                bit_mask,
+            );
+        }
+        guard.virtual_override_mask
+    };
+    let _ = app.emit("virtual-override-changed", next);
+    Ok(next)
+}
+
+#[tauri::command]
+fn release_virtual_override(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    release_mask: Option<u16>,
+) -> Result<u16, String> {
+    let next = {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.virtual_override_mask = match release_mask {
+            Some(mask) => openfpga_hw::release_override_bits(guard.virtual_override_mask, mask),
+            None => openfpga_hw::release_all_overrides(),
+        };
+        guard.virtual_override_mask
+    };
+    let _ = app.emit("virtual-override-changed", next);
+    Ok(next)
+}
+
+#[tauri::command]
 fn connect_hil(
     app: AppHandle,
     state: State<'_, SharedState>,
     port_name: Option<String>,
     mock_mode: bool,
+    hdl_source: Option<String>,
+    file_ext: Option<String>,
 ) -> Result<(), String> {
     disconnect_internal(&state)?;
 
     let mock_ctx = {
-        let guard = state.lock().map_err(|e| e.to_string())?;
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.mock_mode = mock_mode;
+        if let Some(hdl) = hdl_source {
+            guard.active_hdl_source = hdl;
+        }
+        if let Some(ext) = file_ext {
+            guard.active_file_ext = ext;
+        }
+        sync_mock_context(&guard, false);
         Arc::clone(&guard.mock_context)
     };
+    let _ = app.emit("hil-mode-changed", mock_mode);
 
     let session = if mock_mode {
         HilSession::start(MockHilDeviceStream::new(mock_ctx))
@@ -339,9 +462,21 @@ fn update_virtual_inputs(
     target_hz: u32,
 ) -> Result<(), String> {
     let mut guard = state.lock().map_err(|e| e.to_string())?;
-    let arbitrated_mask = match &guard.active_drc {
-        Some(drc) => apply_input_arbitration(drc, virtual_inputs_mask),
-        None => virtual_inputs_mask,
+    let arbitrated_mask = if guard.target_mode == "virtual_board" {
+        virtual_inputs_mask
+    } else if guard.mock_mode {
+        match &guard.active_drc {
+            Some(drc) => {
+                let non_locked = apply_input_arbitration(drc, virtual_inputs_mask);
+                non_locked | (virtual_inputs_mask & guard.virtual_override_mask)
+            }
+            None => virtual_inputs_mask,
+        }
+    } else {
+        match &guard.active_drc {
+            Some(drc) => apply_input_arbitration(drc, virtual_inputs_mask),
+            None => virtual_inputs_mask,
+        }
     };
     let ctrl = ClockControl::try_from(clock_control).map_err(|e| e.to_string())?;
     guard.input_seq = guard.input_seq.wrapping_add(1);
@@ -601,18 +736,21 @@ fn build_and_flash_esp32(
     project_dir: Option<String>,
     esp_model: Option<String>,
 ) -> Result<String, String> {
+    let model = EspModel::from_id(esp_model.as_deref());
     let trimmed_port = com_port.trim();
-    if trimmed_port.is_empty() {
-        return Err("No COM port selected. Connect an ESP32-S3 over USB first.".to_string());
-    }
-    let detected = scan_serial_ports_windows()?;
-    if !detected
-        .iter()
-        .any(|p| p.port_name.eq_ignore_ascii_case(trimmed_port) && p.is_esp32)
-    {
-        return Err(format!(
-            "No ESP32 device detected on `{trimmed_port}`. Connect an ESP32-S3 over USB and refresh COM ports."
-        ));
+    if !model.is_frdm_mcxa156() {
+        if trimmed_port.is_empty() {
+            return Err("No COM port selected. Connect an ESP32-S3 over USB first.".to_string());
+        }
+        let detected = scan_serial_ports_windows()?;
+        if !detected
+            .iter()
+            .any(|p| p.port_name.eq_ignore_ascii_case(trimmed_port) && p.is_esp32)
+        {
+            return Err(format!(
+                "No ESP32 device detected on `{trimmed_port}`. Connect an ESP32-S3 over USB and refresh COM ports."
+            ));
+        }
     }
 
     let drc = openfpga_xdc::validate_xdc(&xdc_source).map_err(|e| e.to_string())?;
@@ -668,6 +806,40 @@ fn build_and_flash_esp32(
         ),
     );
 
+    if model.is_frdm_mcxa156() {
+        let frdm_candidates = [
+            std::path::PathBuf::from("firmware/targets/frdm_mcxa156"),
+            std::path::PathBuf::from("../firmware/targets/frdm_mcxa156"),
+            std::path::PathBuf::from("../../firmware/targets/frdm_mcxa156"),
+        ];
+        let frdm_dir = frdm_candidates
+            .into_iter()
+            .find(|p| p.join("src").join("main.cpp").is_file())
+            .unwrap_or_else(|| build_dir.clone());
+        let inc_dir = frdm_dir.join("include");
+        let _ = std::fs::create_dir_all(&inc_dir);
+        let _ = std::fs::copy(&cxxrtl_path, inc_dir.join("design_cxxrtl.cpp"));
+        let _ = std::fs::copy(&pin_map_path, inc_dir.join("pin_map.h"));
+        let _ = std::fs::write(frdm_dir.join("platformio.ini"), model.render_platformio_ini());
+        let _ = app.emit(
+            "flash-log",
+            "[MCXA156] Staged design_cxxrtl.cpp & pin_map.h for NXP FRDM-MCXA156 (MCU-Link)",
+        );
+        run_frdm_mcxa156_flash(&frdm_dir, &build_dir, |line| {
+            let _ = app.emit("flash-log", &line);
+        })
+        .map_err(|e| e.to_string())?;
+
+        return Ok(format!(
+            "Flashed NXP FRDM-MCXA156 (`{top_module}`) via MCU-Link{}",
+            if trimmed_port.is_empty() {
+                String::new()
+            } else {
+                format!(" ({trimmed_port})")
+            }
+        ));
+    }
+
     // Stage into firmware/esp32s3_hil/include if template is present
     let fw_candidates = [
         std::path::PathBuf::from("firmware/esp32s3_hil"),
@@ -679,7 +851,6 @@ fn build_and_flash_esp32(
         .find(|p| p.join("platformio.ini").is_file())
         .unwrap_or_else(|| build_dir.clone());
 
-    let model = EspModel::from_id(esp_model.as_deref());
     if fw_dir.join("platformio.ini").is_file() {
         let inc_dir = fw_dir.join("include");
         let _ = std::fs::create_dir_all(&inc_dir);
@@ -905,6 +1076,13 @@ pub fn run() {
             read_text_file,
             scan_serial_ports,
             list_serial_ports,
+            get_mock_mode,
+            set_mock_mode,
+            get_target_mode,
+            set_target_mode,
+            sync_mock_hdl,
+            set_virtual_override,
+            release_virtual_override,
             connect_hil,
             disconnect_hil,
             update_virtual_inputs,

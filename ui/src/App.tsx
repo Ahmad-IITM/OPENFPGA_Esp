@@ -271,6 +271,11 @@ export function App() {
       });
       setDirtyFiles((prev) => ({ ...prev, [path]: false }));
       appendLog(`[SAVE] Saved ${path}`);
+      invoke("sync_mock_hdl", {
+        hdlSource: hdlText,
+        fileExt,
+        topModule,
+      }).catch(() => {});
     } catch (err) {
       setActionError(String(err));
     }
@@ -280,6 +285,8 @@ export function App() {
     if (!port?.detected_esp_model) return;
     if (port.detected_esp_model === "Esp32S2DevKit") {
       setEspModel("esp32-s2-devkitm-1");
+    } else if (port.detected_esp_model === "FrdmMcxa156") {
+      setEspModel("frdm_mcxa156");
     } else if (port.detected_esp_model === "Esp32S3DevKit") {
       setEspModel("esp32-s3-devkitc-1");
     }
@@ -363,6 +370,26 @@ export function App() {
       unlistenFlash.then((fn) => fn()).catch(() => {});
     };
   }, []);
+
+  useEffect(() => {
+    invoke("set_mock_mode", { mockMode }).catch(() => {});
+  }, [mockMode]);
+
+  useEffect(() => {
+    invoke("set_target_mode", { targetMode }).catch(() => {});
+  }, [targetMode]);
+
+  useEffect(() => {
+    if (!connected || !mockMode) return;
+    const timer = window.setTimeout(() => {
+      invoke("sync_mock_hdl", {
+        hdlSource: hdlText,
+        fileExt,
+        topModule,
+      }).catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [connected, mockMode, hdlText, fileExt, topModule]);
 
   // Ctrl+S shortcut for saving disk project files
   useEffect(() => {
@@ -566,17 +593,31 @@ export function App() {
     try {
       const existing = await WebviewWindow.getByLabel("virtual-board");
       if (existing) {
-        await existing.setFocus();
-        return;
+        try {
+          await existing.unminimize();
+          await existing.show();
+          await existing.setFocus();
+          return;
+        } catch {
+          await existing.close().catch(() => {});
+        }
       }
-      new WebviewWindow("virtual-board", {
+      const win = new WebviewWindow("virtual-board", {
         url: "/?view=board",
-        title: "Virtual Z7-20 Board — ESP32-S3 HIL",
+        title:
+          targetMode === "real_fpga"
+            ? "Virtual Z7-20 Board — Real FPGA (JTAG)"
+            : targetMode === "virtual_board"
+              ? "Virtual Z7-20 Board — Virtual Only"
+              : "Virtual Z7-20 Board — ESP32-S3 HIL",
         width: 960,
         height: 680,
         minWidth: 720,
         minHeight: 520,
         resizable: true,
+      });
+      win.once("tauri://error", (e) => {
+        setActionError(`Failed to open Virtual Board window: ${String(e.payload)}`);
       });
     } catch (err) {
       setActionError(`Failed to open Virtual Board window: ${String(err)}`);
@@ -595,6 +636,8 @@ export function App() {
         xdcText: text,
         topModule,
         targetMode: mode,
+        hdlSource: hdlText,
+        fileExt,
       });
       setDrc(report);
       setBottomTab("messages");
@@ -609,6 +652,9 @@ export function App() {
 
   const handleChangeTargetMode = (mode: TargetMode) => {
     setTargetMode(mode);
+    if (mode === "virtual_board") {
+      setMockMode(true);
+    }
     appendLog(`[TARGET] Switched hardware mode to ${mode}`);
     if (xdcText.trim()) {
       handleValidateXdc(xdcText, mode);
@@ -952,6 +998,8 @@ export function App() {
       await invoke("connect_hil", {
         portName: mockMode ? null : selectedPort,
         mockMode,
+        hdlSource: hdlText,
+        fileExt,
       });
       setConnected(true);
       await invoke("update_virtual_inputs", {
@@ -1379,7 +1427,12 @@ export function App() {
           <div className="flex h-6 shrink-0 items-center justify-between border-b border-[#B3C8E8] bg-[#D6E4FA] px-3 text-[11px] font-semibold tracking-wide text-[#0B3D91] select-none">
             <span>{workspaceBanner}</span>
             <span className="font-mono text-[10px] font-normal text-[#1E4B8F]">
-              {targetMode === "real_fpga" ? "Real FPGA (JTAG)" : "ESP32-S3 HIL"} · xc7z020clg400-1
+              {targetMode === "real_fpga"
+                ? "Real FPGA (JTAG)"
+                : targetMode === "virtual_board"
+                  ? "Virtual Board Only"
+                  : "ESP32-S3 HIL"}{" "}
+              · xc7z020clg400-1
             </span>
           </div>
 

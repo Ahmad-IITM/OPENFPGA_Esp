@@ -28,6 +28,12 @@ pub enum VirtualPeripheral {
     Ld5G,
     Ld5B,
     SysClk,
+    PmodJa0,
+    PmodJa1,
+    PmodJa2,
+    PmodJa3,
+    PmodJb0,
+    PmodJb1,
 }
 
 impl VirtualPeripheral {
@@ -49,7 +55,13 @@ impl VirtualPeripheral {
             | Self::Ld4B
             | Self::Ld5R
             | Self::Ld5G
-            | Self::Ld5B => PinDirection::Output,
+            | Self::Ld5B
+            | Self::PmodJa0
+            | Self::PmodJa1
+            | Self::PmodJa2
+            | Self::PmodJa3
+            | Self::PmodJb0
+            | Self::PmodJb1 => PinDirection::Output,
             Self::SysClk => PinDirection::Clock,
         }
     }
@@ -57,7 +69,7 @@ impl VirtualPeripheral {
     /// Deterministic bit index in the USB-CDC virtual I/O packet.
     ///
     /// - Inputs (`SW0–SW1`, `BTN0–BTN3`) occupy bits `0..=5` of the input bitmask.
-    /// - Outputs (`LD0–LD3`, `LD4_RGB`, `LD5_RGB`) occupy bits `0..=9` of the output bitmask.
+    /// - Outputs (`LD0–LD3`, `LD4_RGB`, `LD5_RGB`, `PMOD_JA/JB`) occupy bits `0..=15` of the output bitmask.
     /// - `SysClk` does not occupy a user I/O bitmask slot.
     pub const fn bit_index(self) -> Option<u8> {
         match self {
@@ -77,6 +89,12 @@ impl VirtualPeripheral {
             Self::Ld5R => Some(7),
             Self::Ld5G => Some(8),
             Self::Ld5B => Some(9),
+            Self::PmodJa0 => Some(10),
+            Self::PmodJa1 => Some(11),
+            Self::PmodJa2 => Some(12),
+            Self::PmodJa3 => Some(13),
+            Self::PmodJb0 => Some(14),
+            Self::PmodJb1 => Some(15),
             Self::SysClk => None,
         }
     }
@@ -182,6 +200,37 @@ pub const Z720_PIN_MAP: &[Z720PinEntry] = &[
         package_pin: "H16",
         peripheral: VirtualPeripheral::SysClk,
         esp32_gpio: 18,
+    },
+    // Extra Pmod Header Pins (non-multimedia; HDMI/Audio/Ethernet/USB/SD excluded)
+    Z720PinEntry {
+        package_pin: "Y18",
+        peripheral: VirtualPeripheral::PmodJa0,
+        esp32_gpio: 21,
+    },
+    Z720PinEntry {
+        package_pin: "Y19",
+        peripheral: VirtualPeripheral::PmodJa1,
+        esp32_gpio: 38,
+    },
+    Z720PinEntry {
+        package_pin: "Y16",
+        peripheral: VirtualPeripheral::PmodJa2,
+        esp32_gpio: 39,
+    },
+    Z720PinEntry {
+        package_pin: "Y17",
+        peripheral: VirtualPeripheral::PmodJa3,
+        esp32_gpio: 40,
+    },
+    Z720PinEntry {
+        package_pin: "W14",
+        peripheral: VirtualPeripheral::PmodJb0,
+        esp32_gpio: 41,
+    },
+    Z720PinEntry {
+        package_pin: "Y14",
+        peripheral: VirtualPeripheral::PmodJb1,
+        esp32_gpio: 42,
     },
 ];
 

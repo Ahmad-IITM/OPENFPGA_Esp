@@ -127,6 +127,67 @@ impl YosysRunner {
         Err(YosysError::NotFound)
     }
 
+    /// Build the Yosys `-p` script for `write_cxxrtl -O4`.
+    pub fn build_cxxrtl_script(
+        source_path: &Path,
+        top_module: &str,
+        out_cpp: &Path,
+    ) -> Result<String, YosysError> {
+        let lang = HdlLanguage::from_path(source_path)
+            .ok_or_else(|| YosysError::UnsupportedExtension(source_path.to_path_buf()))?;
+        let src_str = yosys_path_str(source_path);
+        let out_str = yosys_path_str(out_cpp);
+
+        let read_cmd = match lang {
+            HdlLanguage::Vhdl => format!("ghdl {src_str} -e {top_module}"),
+            HdlLanguage::Verilog | HdlLanguage::SystemVerilog => {
+                format!("read_verilog -sv {src_str}")
+            }
+        };
+
+        Ok(format!(
+            "{read_cmd}; hierarchy -check -top {top_module}; proc; opt; write_cxxrtl -O4 {out_str}"
+        ))
+    }
+
+    /// Generate a C++ CXXRTL simulation model (`design_cxxrtl.cpp`) via `yosys`.
+    pub fn generate_cxxrtl(
+        &self,
+        source_path: &Path,
+        top_module: &str,
+        out_cpp: &Path,
+    ) -> Result<PathBuf, YosysError> {
+        let yosys_exe = self.locate_yosys()?;
+        let script = Self::build_cxxrtl_script(source_path, top_module, out_cpp)?;
+
+        let mut cmd = Command::new(&yosys_exe);
+        if let Some(child_path) = build_yosys_child_path(&yosys_exe) {
+            cmd.env("PATH", child_path);
+        }
+        cmd.arg("-p").arg(&script);
+        for arg in &self.config.extra_args {
+            cmd.arg(arg);
+        }
+
+        let output = cmd.output().map_err(|source| YosysError::SpawnFailed {
+            executable: yosys_exe,
+            source,
+        })?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+        if !output.status.success() {
+            return Err(YosysError::SynthesisFailed {
+                exit_code: output.status.code(),
+                stdout,
+                stderr,
+            });
+        }
+
+        Ok(out_cpp.to_path_buf())
+    }
+
     /// Build the Yosys `-p` synthesis script for `synth_xilinx -family xc7`.
     pub fn build_synth_script(
         sources: &[PathBuf],
@@ -167,6 +228,72 @@ impl YosysRunner {
         Ok(format!(
             "{read_cmd}; synth_xilinx -family xc7 -top {top_module}; write_json {out_str}"
         ))
+    }
+
+    /// Build the Yosys `-p` elaboration script (pre-synthesis: `prep` + `opt_clean`).
+    pub fn build_elaborate_script(
+        source_path: &Path,
+        top_module: &str,
+        out_json: &Path,
+    ) -> Result<String, YosysError> {
+        let lang = HdlLanguage::from_path(source_path)
+            .ok_or_else(|| YosysError::UnsupportedExtension(source_path.to_path_buf()))?;
+        let src_str = yosys_path_str(source_path);
+        let out_str = yosys_path_str(out_json);
+
+        let read_cmd = match lang {
+            HdlLanguage::Vhdl => format!("ghdl {src_str} -e {top_module}"),
+            HdlLanguage::Verilog | HdlLanguage::SystemVerilog => {
+                format!("read_verilog -sv {src_str}")
+            }
+        };
+
+        Ok(format!(
+            "{read_cmd}; prep -top {top_module}; opt_clean; write_json {out_str}"
+        ))
+    }
+
+    /// Elaborate (but do NOT synthesize) an HDL source into a Yosys JSON
+    /// preserving RTL-level operations (`$dff`, `$mux`, `$add`, …).
+    pub fn elaborate_rtl(
+        &self,
+        source_path: &Path,
+        top_module: &str,
+        out_json: &Path,
+    ) -> Result<YosysOutput, YosysError> {
+        let yosys_exe = self.locate_yosys()?;
+        let script = Self::build_elaborate_script(source_path, top_module, out_json)?;
+
+        let mut cmd = Command::new(&yosys_exe);
+        if let Some(child_path) = build_yosys_child_path(&yosys_exe) {
+            cmd.env("PATH", child_path);
+        }
+        cmd.arg("-p").arg(&script);
+        for arg in &self.config.extra_args {
+            cmd.arg(arg);
+        }
+
+        let output = cmd.output().map_err(|source| YosysError::SpawnFailed {
+            executable: yosys_exe,
+            source,
+        })?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+        if !output.status.success() {
+            return Err(YosysError::SynthesisFailed {
+                exit_code: output.status.code(),
+                stdout,
+                stderr,
+            });
+        }
+
+        Ok(YosysOutput {
+            json_path: out_json.to_path_buf(),
+            stdout,
+            stderr,
+        })
     }
 
     /// Synthesize HDL sources into a Yosys XC7 JSON netlist.

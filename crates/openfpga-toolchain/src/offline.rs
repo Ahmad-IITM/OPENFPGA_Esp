@@ -1,8 +1,8 @@
 use crate::downloader::{extract_archive, ToolchainError, ToolchainProgress};
 use std::path::{Path, PathBuf};
 
-/// Import a locally stored `oss-cad-suite` `.zip` or `.exe` archive into `root`
-/// without requiring internet access.
+/// Import a locally stored `oss-cad-suite` `.tgz`, `.tar.gz`, `.zip`, or `.exe`
+/// archive into `root` without requiring internet access.
 pub async fn import_offline_archive<F>(
     root: &Path,
     archive_path: &Path,

@@ -157,15 +157,39 @@ impl DrcReport {
     }
 }
 
-/// Parse and validate an XDC string against the Virtual Z7-20 pin map and
-/// ESP32-S3 N16R8 DRC rules.
-pub fn validate_xdc(input: &str) -> Result<DrcReport, XdcParseError> {
-    let statements = parse_xdc(input)?;
-    Ok(validate_statements(&statements))
+/// Target validation mode for XDC constraints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TargetMode {
+    /// Validate against the Virtual Z7-20 pin map and ESP32-S3 N16R8 GPIO rules.
+    #[default]
+    Esp32Hil,
+    /// Validate standard FPGA `.xdc` constraints (any valid FPGA package pin,
+    /// duplicate pin/port checks, `create_clock`, `IOSTANDARD`, `BITSTREAM.*`).
+    RealFpga,
 }
 
-/// Validate already-parsed XDC statements into a [`DrcReport`].
+/// Parse and validate an XDC string against the Virtual Z7-20 pin map and
+/// ESP32-S3 N16R8 DRC rules (`TargetMode::Esp32Hil`).
+pub fn validate_xdc(input: &str) -> Result<DrcReport, XdcParseError> {
+    validate_xdc_with_mode(input, TargetMode::Esp32Hil)
+}
+
+/// Parse and validate an XDC string using the specified [`TargetMode`].
+pub fn validate_xdc_with_mode(input: &str, mode: TargetMode) -> Result<DrcReport, XdcParseError> {
+    let statements = parse_xdc(input)?;
+    Ok(validate_statements_with_mode(&statements, mode))
+}
+
+/// Validate already-parsed XDC statements into a [`DrcReport`] (`TargetMode::Esp32Hil`).
 pub fn validate_statements(statements: &[XdcStatement]) -> DrcReport {
+    validate_statements_with_mode(statements, TargetMode::Esp32Hil)
+}
+
+/// Validate already-parsed XDC statements into a [`DrcReport`] using `mode`.
+pub fn validate_statements_with_mode(
+    statements: &[XdcStatement],
+    mode: TargetMode,
+) -> DrcReport {
     let mut bindings = Vec::new();
     let mut auto_telemetry_outputs = Vec::new();
     let mut clocks = Vec::new();
@@ -203,6 +227,28 @@ pub fn validate_statements(statements: &[XdcStatement]) -> DrcReport {
                         kind: DrcErrorKind::DuplicatePackagePin {
                             pin: normalized_pin,
                         },
+                    });
+                    continue;
+                }
+
+                if mode == TargetMode::RealFpga {
+                    let lower_port = prop.port_name.to_ascii_lowercase();
+                    let direction = if lower_port.contains("clk") {
+                        PinDirection::Clock
+                    } else if lower_port.contains("led") || lower_port.contains("out") {
+                        PinDirection::Output
+                    } else {
+                        PinDirection::Input
+                    };
+
+                    bindings.push(ResolvedBinding {
+                        port_name: prop.port_name.clone(),
+                        package_pin: normalized_pin,
+                        esp32_gpio: 0,
+                        direction,
+                        virtual_peripheral: None,
+                        control_mode: PinControlMode::Virtual,
+                        bit_index: None,
                     });
                     continue;
                 }

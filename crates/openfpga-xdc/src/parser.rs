@@ -59,6 +59,9 @@ pub fn parse_xdc(input: &str) -> Result<Vec<XdcStatement>, XdcParseError> {
         }
 
         if line.starts_with("set_property") {
+            if line.contains("[current_design]") || line.contains("BITSTREAM.") {
+                continue;
+            }
             statements.push(XdcStatement::SetProperty(parse_set_property(
                 line_num, line,
             )?));

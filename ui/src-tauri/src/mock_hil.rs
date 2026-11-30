@@ -2,9 +2,40 @@ use openfpga_hw::{
     decode_frame, encode_frame, status_flags, ByteStream, ClockControl, DeviceTelemetryFrame,
     HostInputFrame, Packet,
 };
+use openfpga_xdc::DrcReport;
 use std::collections::VecDeque;
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// Shared context synchronizing [`MockHilDeviceStream`] with the active IDE project & DRC.
+#[derive(Debug, Clone, Default)]
+pub struct MockProjectContext {
+    pub has_design: bool,
+    pub top_module: String,
+    pub mapped_output_bits: u16,
+    pub generation: u64,
+}
+
+impl MockProjectContext {
+    pub fn from_drc(drc: Option<&DrcReport>, top_module: &str, generation: u64) -> Self {
+        let mut mapped_output_bits = 0u16;
+        let has_design = !top_module.trim().is_empty() && drc.is_some();
+        if let Some(report) = drc {
+            for out in &report.auto_telemetry_outputs {
+                if out.bit_index < 16 {
+                    mapped_output_bits |= 1u16 << out.bit_index;
+                }
+            }
+        }
+        Self {
+            has_design,
+            top_module: top_module.to_string(),
+            mapped_output_bits,
+            generation,
+        }
+    }
+}
 
 /// In-memory 60 FPS Virtual Z7-20 hardware simulator implementing [`ByteStream`]
 /// so the desktop UI can be exercised end-to-end without physical hardware.
@@ -17,10 +48,13 @@ pub struct MockHilDeviceStream {
     chaser_phase: u8,
     telem_seq: u16,
     last_tick: Instant,
+    context: Arc<Mutex<MockProjectContext>>,
+    seen_generation: u64,
 }
 
 impl MockHilDeviceStream {
-    pub fn new() -> Self {
+    pub fn new(context: Arc<Mutex<MockProjectContext>>) -> Self {
+        let seen_generation = context.lock().map(|c| c.generation).unwrap_or(0);
         Self {
             rx_buf: Vec::with_capacity(128),
             tx_queue: VecDeque::with_capacity(256),
@@ -30,6 +64,8 @@ impl MockHilDeviceStream {
             chaser_phase: 0,
             telem_seq: 0,
             last_tick: Instant::now(),
+            context,
+            seen_generation,
         }
     }
 
@@ -68,30 +104,52 @@ impl MockHilDeviceStream {
         }
         self.last_tick = Instant::now();
 
-        if self.clock_control == ClockControl::Run {
-            self.sim_cycles = self.sim_cycles.wrapping_add(16_667);
-            if (self.telem_seq % 10) == 0 {
-                self.chaser_phase = (self.chaser_phase + 1) & 0x03;
-            }
+        let ctx = self
+            .context
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+
+        if ctx.generation != self.seen_generation {
+            self.seen_generation = ctx.generation;
+            self.sim_cycles = 0;
+            self.chaser_phase = 0;
+            self.virtual_inputs = 0;
         }
 
-        // Mirror SW0/SW1 (bits 0..1) and BTN0..BTN3 (bits 2..5) onto LEDs:
-        // LD0..LD3: chaser when running, or direct BTN0..BTN3 OR'd in
-        let btn_bits = (self.virtual_inputs >> 2) & 0x0F;
-        let chaser_bit = 1u16 << self.chaser_phase;
-        let mut outputs_mask: u16 = chaser_bit | btn_bits;
-
-        // SW0 (bit 0) -> LD4_G (bit 5) + LD4_B (bit 6)
-        if (self.virtual_inputs & (1 << 0)) != 0 {
-            outputs_mask |= (1 << 5) | (1 << 6);
+        let outputs_mask = if !ctx.has_design || ctx.mapped_output_bits == 0 {
+            0u16
         } else {
-            outputs_mask |= 1 << 4; // LD4_R standby
-        }
+            if self.clock_control == ClockControl::Run {
+                self.sim_cycles = self.sim_cycles.wrapping_add(16_667);
+                if (self.telem_seq % 10) == 0 {
+                    self.chaser_phase = (self.chaser_phase + 1) & 0x03;
+                }
+            }
 
-        // SW1 (bit 1) -> LD5_G (bit 8)
-        if (self.virtual_inputs & (1 << 1)) != 0 {
-            outputs_mask |= 1 << 8;
-        }
+            let btn_bits = (self.virtual_inputs >> 2) & 0x0F;
+            let mut raw = if ctx.top_module == "z720_blinky" {
+                let chaser_bit = 1u16 << self.chaser_phase;
+                let mut m: u16 = chaser_bit | btn_bits;
+                if (self.virtual_inputs & (1 << 0)) != 0 {
+                    m |= (1 << 5) | (1 << 6);
+                } else {
+                    m |= 1 << 4;
+                }
+                if (self.virtual_inputs & (1 << 1)) != 0 {
+                    m |= 1 << 8;
+                }
+                m
+            } else {
+                // Non-blinky custom design: mirror virtual switches & buttons cleanly
+                let sw0 = (self.virtual_inputs & 1) << 5;
+                let sw1 = ((self.virtual_inputs >> 1) & 1) << 8;
+                btn_bits | sw0 | sw1
+            };
+
+            raw &= ctx.mapped_output_bits;
+            raw
+        };
 
         self.telem_seq = self.telem_seq.wrapping_add(1);
         let frame = DeviceTelemetryFrame {
@@ -99,7 +157,7 @@ impl MockHilDeviceStream {
             outputs_mask,
             physical_inputs_mask: 0,
             sim_cycles: self.sim_cycles,
-            status_flags: if self.clock_control == ClockControl::Run {
+            status_flags: if ctx.has_design && self.clock_control == ClockControl::Run {
                 status_flags::RUNNING
             } else {
                 0

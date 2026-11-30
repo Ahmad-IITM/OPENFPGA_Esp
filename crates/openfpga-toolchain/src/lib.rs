@@ -5,7 +5,8 @@ pub mod offline;
 pub mod paths;
 
 pub use downloader::{
-    download_and_install_oss_cad_suite, ToolchainError, ToolchainProgress, ToolchainStage,
+    download_and_install_oss_cad_suite, download_binary_file, ToolchainError, ToolchainProgress,
+    ToolchainStage,
 };
 pub use offline::import_offline_archive;
 pub use paths::{
@@ -98,12 +99,23 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ToolchainError::ArchiveNotFound(_)));
 
-        let bad_ext = work_dir.join("archive.tar.gz");
-        fs::write(&bad_ext, b"not-a-zip").unwrap();
+        let bad_ext = work_dir.join("archive.rar");
+        fs::write(&bad_ext, b"not-a-supported-archive").unwrap();
         let err = import_offline_archive(&work_dir, &bad_ext, |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ToolchainError::UnsupportedArchiveFormat(_)));
+
+        // Verify check_oss_cad_suite handles direct <root>/bin/yosys.exe layout too
+        let direct_root = fresh_temp_dir("direct_bin_layout");
+        let direct_bin = direct_root.join("bin");
+        fs::create_dir_all(&direct_bin).unwrap();
+        fs::write(direct_bin.join("yosys.exe"), b"").unwrap();
+        assert!(matches!(
+            check_oss_cad_suite(&direct_root),
+            ToolchainStatus::Ready { .. }
+        ));
+        let _ = fs::remove_dir_all(&direct_root);
 
         let _ = fs::remove_dir_all(&work_dir);
     }

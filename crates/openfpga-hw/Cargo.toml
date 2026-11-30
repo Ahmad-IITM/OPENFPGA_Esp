@@ -3,5 +3,13 @@ name = "openfpga-hw"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "COBS USB-CDC protocol, Windows COM port discovery, and 60 FPS HIL transport for OpenFPGA-ESP"
 
 [dependencies]
+cobs = "0.2"
+crc = "3"
+openfpga-xdc = { path = "../openfpga-xdc" }
+serde = { workspace = true }
+serialport = "4"
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

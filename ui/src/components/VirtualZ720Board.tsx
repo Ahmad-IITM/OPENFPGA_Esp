@@ -120,17 +120,30 @@ export function VirtualZ720Board({
     });
   };
 
+  const bindingFor = (peripheral: string) =>
+    drc?.bindings.find((b) => b.virtual_peripheral === peripheral);
+
+  const outputBindingForBit = (bit: number) =>
+    drc?.auto_telemetry_outputs.find((o) => o.bit_index === bit);
+
+  const z720PinForOutputBit = (bit: number) => {
+    const out = outputBindingForBit(bit);
+    if (!out) return null;
+    const b = drc?.bindings.find((x) => x.port_name === out.port_name);
+    return { port: out.port_name, pin: b?.package_pin ?? "?", gpio: out.esp32_gpio };
+  };
+
   const ld4 = rgbColor(4, 5, 6);
   const ld5 = rgbColor(7, 8, 9);
 
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center bg-[#F8F9FA] p-4">
+    <div className="flex min-h-0 flex-1 items-center justify-center bg-[#F8F9FA] p-3">
       <div
         ref={boardRef}
         onPointerMove={handleBoardPointerMove}
         onPointerUp={() => setDraggingKey(null)}
         onPointerLeave={() => setDraggingKey(null)}
-        className="relative aspect-[3/2] w-full max-w-[920px] select-none overflow-hidden rounded border border-[#C8CDD2] bg-white shadow-sm"
+        className="relative aspect-[3/2] w-full max-w-[820px] select-none overflow-hidden rounded border border-[#C8CDD2] bg-white shadow-sm"
       >
         <img
           src="/board-z720.png"
@@ -144,6 +157,10 @@ export function VirtualZ720Board({
           const key = `LD${idx}`;
           const pos = hotspots[key];
           const lit = ((outputsMask >> idx) & 1) === 1;
+          const info = z720PinForOutputBit(idx);
+          const tooltip = info
+            ? `${info.port} · ${info.pin} · GPIO${info.gpio} · ${lit ? "HIGH" : "LOW"}`
+            : `${key} · Unmapped · ${lit ? "HIGH" : "LOW"}`;
           return (
             <div
               key={key}
@@ -157,7 +174,7 @@ export function VirtualZ720Board({
               className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5 ${
                 calibrateMode ? "cursor-move ring-2 ring-[#0066B8] rounded p-0.5 bg-white/75" : ""
               }`}
-              title={`${key}: ${lit ? "ON" : "OFF"}`}
+              title={tooltip}
             >
               <div
                 className={`h-3.5 w-3.5 rounded-full border transition-all duration-75 ${
@@ -213,6 +230,10 @@ export function VirtualZ720Board({
           const pos = hotspots[key];
           const locked = isLocked(peripheral);
           const active = getInputState(bit, peripheral);
+          const b = bindingFor(peripheral);
+          const tooltip = b
+            ? `${b.port_name} · ${pin} · GPIO${b.esp32_gpio} · ${active ? "HIGH" : "LOW"}${locked ? " (ESP32 PHYS)" : ""}`
+            : `${key} · ${pin} · Virtual · ${active ? "HIGH" : "LOW"}`;
           return (
             <button
               key={key}
@@ -228,7 +249,7 @@ export function VirtualZ720Board({
                 if (!calibrateMode && !locked) toggleBit(bit);
               }}
               style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-              title={`${key} (${pin})${locked ? " — PhysicalLocked on ESP32-S3" : ""}`}
+              title={tooltip}
               className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5 rounded border px-1.5 py-1 transition ${
                 calibrateMode
                   ? "cursor-move border-[#0066B8] bg-white/90 ring-2 ring-[#0066B8]"
@@ -264,6 +285,10 @@ export function VirtualZ720Board({
           const pos = hotspots[key];
           const locked = isLocked(peripheral);
           const active = getInputState(bit, peripheral);
+          const b = bindingFor(peripheral);
+          const tooltip = b
+            ? `${b.port_name} · ${pin} · GPIO${b.esp32_gpio} · ${active ? "HIGH" : "LOW"}${locked ? " (ESP32 PHYS)" : ""}`
+            : `${key} · ${pin} · Virtual · ${active ? "HIGH" : "LOW"}`;
           return (
             <button
               key={key}
@@ -282,7 +307,7 @@ export function VirtualZ720Board({
                 !calibrateMode && !locked && active && setBit(bit, false)
               }
               style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-              title={`${key} (${pin})${locked ? " — PhysicalLocked on ESP32-S3" : ""}`}
+              title={tooltip}
               className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5 rounded border px-1.5 py-1 transition ${
                 calibrateMode
                   ? "cursor-move border-[#0066B8] bg-white/90 ring-2 ring-[#0066B8]"

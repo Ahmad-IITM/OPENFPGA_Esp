@@ -9,8 +9,9 @@ pub use board::{
     VirtualPeripheral, Z720PinEntry, Z720_PIN_MAP,
 };
 pub use drc::{
-    validate_statements, validate_xdc, BitmaskEntry, ClockConstraint, DrcDiagnostic, DrcErrorKind,
-    DrcReport, DrcWarningKind, PinControlMode, ResolvedBinding, TelemetryOutput, UsbCdcBitmaskMap,
+    validate_statements, validate_statements_with_mode, validate_xdc, validate_xdc_with_mode,
+    BitmaskEntry, ClockConstraint, DrcDiagnostic, DrcErrorKind, DrcReport, DrcWarningKind,
+    PinControlMode, ResolvedBinding, TargetMode, TelemetryOutput, UsbCdcBitmaskMap,
 };
 pub use parser::{
     parse_xdc, CreateClockStmt, SetPropertyStmt, XdcParseError, XdcStatement,
@@ -161,5 +162,88 @@ set_property PACKAGE_PIN GPIO46 [get_ports strap46]
         assert_eq!(report.warnings[1].kind, DrcWarningKind::StrappingPin { gpio: 3 });
         assert_eq!(report.warnings[2].kind, DrcWarningKind::StrappingPin { gpio: 45 });
         assert_eq!(report.warnings[3].kind, DrcWarningKind::StrappingPin { gpio: 46 });
+    }
+
+    #[test]
+    fn real_fpga_mode_accepts_custom_pins_and_catches_duplicates() {
+        let xdc = r#"
+set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
+set_property -dict { PACKAGE_PIN W5 IOSTANDARD LVCMOS33 } [get_ports { clk }]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports { clk }]
+set_property -dict { PACKAGE_PIN U16 IOSTANDARD LVCMOS33 } [get_ports { led0 }]
+set_property -dict { PACKAGE_PIN E3 IOSTANDARD LVCMOS33 } [get_ports { sw0 }]
+"#;
+        let report = validate_xdc_with_mode(xdc, TargetMode::RealFpga).unwrap();
+        assert!(report.is_valid(), "unexpected errors: {:?}", report.errors);
+        assert_eq!(report.bindings.len(), 3);
+        assert_eq!(report.clocks.len(), 1);
+        assert_eq!(report.bindings[0].package_pin, "W5");
+        assert_eq!(report.bindings[1].package_pin, "U16");
+        assert_eq!(report.bindings[2].package_pin, "E3");
+
+        let dup_xdc = r#"
+set_property PACKAGE_PIN W5 [get_ports clk_a]
+set_property PACKAGE_PIN W5 [get_ports clk_b]
+"#;
+        let dup_report = validate_xdc_with_mode(dup_xdc, TargetMode::RealFpga).unwrap();
+        assert!(!dup_report.is_valid());
+        assert_eq!(
+            dup_report.errors[0].kind,
+            DrcErrorKind::DuplicatePackagePin {
+                pin: "W5".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn z720_pin_map_has_unique_safe_non_multimedia_gpios() {
+        use std::collections::HashSet;
+        let mut pins = HashSet::new();
+        let mut gpios = HashSet::new();
+
+        for entry in Z720_PIN_MAP {
+            assert!(
+                pins.insert(entry.package_pin),
+                "duplicate package_pin {}",
+                entry.package_pin
+            );
+            assert!(
+                gpios.insert(entry.esp32_gpio),
+                "duplicate esp32_gpio {}",
+                entry.esp32_gpio
+            );
+            assert_eq!(
+                classify_esp32_gpio(entry.esp32_gpio),
+                Esp32GpioClass::Safe,
+                "GPIO{} must be in the safe assignable pool",
+                entry.esp32_gpio
+            );
+        }
+        assert_eq!(Z720_PIN_MAP.len(), 23);
+    }
+
+    #[test]
+    fn commented_xdc_lines_are_inactive_and_skip_led_gpio_drive() {
+        let commented = r#"
+# LD0 | Z7-20 Pin: R14 | ESP32-S3 GPIO: GPIO08 | Optional LED-to-GPIO drive
+# set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld[0] }];
+# JA0 | Z7-20 Pin: Y18 | ESP32-S3 GPIO: GPIO21 | Extra Pmod Header
+# set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports { ja[0] }];
+"#;
+        let inactive = validate_xdc(commented).unwrap();
+        assert!(inactive.is_valid());
+        assert!(inactive.bindings.is_empty());
+        assert!(inactive.auto_telemetry_outputs.is_empty());
+
+        let uncommented = r#"
+set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld[0] }];
+set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports { ja[0] }];
+"#;
+        let active = validate_xdc(uncommented).unwrap();
+        assert!(active.is_valid());
+        assert_eq!(active.bindings.len(), 2);
+        assert_eq!(active.auto_telemetry_outputs.len(), 2);
+        assert_eq!(active.auto_telemetry_outputs[0].esp32_gpio, 8);
+        assert_eq!(active.auto_telemetry_outputs[1].esp32_gpio, 21);
     }
 }

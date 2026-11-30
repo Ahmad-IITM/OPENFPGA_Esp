@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Download, FolderArchive, X } from "lucide-react";
-import type { ToolchainProgress, ToolchainStatus } from "../types";
+import { Download, FolderArchive, RefreshCw, X } from "lucide-react";
+import type { PioStatus, ToolchainProgress, ToolchainStatus } from "../types";
 
 interface ToolchainModalProps {
   open: boolean;
@@ -8,9 +8,15 @@ interface ToolchainModalProps {
   progress: ToolchainProgress | null;
   busy: boolean;
   error: string | null;
+  pioStatus: PioStatus | null;
+  pioBusy: boolean;
+  pioError: string | null;
   onClose: () => void;
   onInstallUrl: (url: string) => void;
   onImportOffline: (archivePath: string) => void;
+  onRefreshPio: () => void;
+  onInstallPio: () => void;
+  onInstallPythonAndPio: (pythonVersion: string, cleanReinstall?: boolean) => void;
 }
 
 const DEFAULT_OSS_URL =
@@ -22,22 +28,29 @@ export function ToolchainModal({
   progress,
   busy,
   error,
+  pioStatus,
+  pioBusy,
+  pioError,
   onClose,
   onInstallUrl,
   onImportOffline,
+  onRefreshPio,
+  onInstallPio,
+  onInstallPythonAndPio,
 }: ToolchainModalProps) {
   const [url, setUrl] = useState(DEFAULT_OSS_URL);
   const [archivePath, setArchivePath] = useState("");
+  const [pythonVersion, setPythonVersion] = useState("3.12.8");
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-      <div className="w-full max-w-lg rounded border border-[#C8CDD2] bg-white shadow-lg">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded border border-[#C8CDD2] bg-white shadow-lg">
         <div className="flex items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-4 py-2.5">
           <div>
             <h2 className="text-[13px] font-semibold text-[#1E1E1E]">
-              OSS CAD Suite Toolchain Manager
+              OSS CAD Suite &amp; ESP32-S3 Toolchain Manager
             </h2>
             <p className="text-[11px] text-[#5A626A]">
               Managed install under %LOCALAPPDATA%\OpenFPGA-ESP\toolchains\
@@ -130,6 +143,136 @@ export function ToolchainModal({
               {error}
             </div>
           )}
+
+          {/* ESP32-S3 Hardware Toolchain (PlatformIO CLI) */}
+          <div className="space-y-2 border-t border-[#C8CDD2] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-[#1E1E1E]">
+                ESP32-S3 Hardware Toolchain (PlatformIO CLI)
+              </span>
+              <button
+                type="button"
+                disabled={pioBusy}
+                onClick={onRefreshPio}
+                className="flex items-center gap-1 rounded border border-[#C8CDD2] bg-[#F0F0F0] px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] hover:bg-[#E6E8EB] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${pioBusy ? "animate-spin" : ""}`}
+                />
+                Refresh
+              </button>
+            </div>
+
+            {pioStatus?.installed ? (
+              <div className="rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+                PIO Ready ({pioStatus.is_isolated ? "Isolated" : "System"}):{" "}
+                {pioStatus.path}
+                {pioStatus.version ? ` (${pioStatus.version})` : ""}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 rounded border border-[#B25E00]/40 bg-[#FFF4E5] p-2.5">
+                <span className="text-[11px] font-medium text-[#B25E00]">
+                  PlatformIO Not Found on PATH or Python Scripts
+                </span>
+                <button
+                  type="button"
+                  disabled={pioBusy}
+                  onClick={onInstallPio}
+                  className="flex shrink-0 items-center gap-1.5 rounded border border-[#0066B8] bg-[#0066B8] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#005599] disabled:opacity-50"
+                >
+                  <Download className="h-3 w-3" />
+                  {pioBusy ? "Installing..." : "Install PlatformIO (pip)"}
+                </button>
+              </div>
+            )}
+
+            {(pioStatus?.existing_system_pio || pioStatus?.existing_user_pio_dir) && (
+              <div className="space-y-2 rounded border border-[#B25E00]/40 bg-[#FFF4E5]/70 p-2.5">
+                <div className="text-[11px] font-semibold text-[#B25E00]">
+                  Existing PlatformIO detected
+                  {pioStatus.existing_system_pio
+                    ? `: ${pioStatus.existing_system_pio}`
+                    : " (~/.platformio)"}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pioBusy}
+                    onClick={onRefreshPio}
+                    className="rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] hover:bg-[#E6E8EB]"
+                  >
+                    Use Existing
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pioBusy || !pythonVersion.trim()}
+                    onClick={() => onInstallPythonAndPio(pythonVersion.trim(), false)}
+                    className="rounded border border-[#0066B8] bg-[#DCEBF7] px-2 py-0.5 text-[11px] font-medium text-[#0066B8] hover:bg-[#C6E0F5]"
+                  >
+                    Isolate in App Toolchain Dir
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pioBusy || !pythonVersion.trim()}
+                    onClick={() => onInstallPythonAndPio(pythonVersion.trim(), true)}
+                    className="rounded border border-[#C42B1C]/50 bg-[#FDECEA] px-2 py-0.5 text-[11px] font-medium text-[#C42B1C] hover:bg-[#FADBD8]"
+                  >
+                    Clean / Reinstall
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pioStatus && pioStatus.detected_pythons.length > 0 && (
+              <div className="rounded border border-[#E6E8EB] bg-[#F8F9FA] px-2.5 py-1.5 font-mono text-[10px] text-[#5A626A]">
+                Detected Python(s): {pioStatus.detected_pythons.join(", ")}
+              </div>
+            )}
+
+            {pioError && (
+              <div className="rounded border border-[#C42B1C]/40 bg-[#FDECEA] p-2.5 font-mono text-[11px] text-[#C42B1C]">
+                {pioError}
+              </div>
+            )}
+
+            <div className="space-y-1.5 rounded border border-[#C8CDD2] bg-[#F8F9FA] p-2.5">
+              <label className="block text-[11px] font-medium text-[#1E1E1E]">
+                Managed Python Installer + Auto Add to User PATH + PIO
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={pythonVersion}
+                  onChange={(e) => setPythonVersion(e.target.value)}
+                  disabled={pioBusy}
+                  placeholder="3.12.8"
+                  className="w-28 rounded border border-[#C8CDD2] bg-white px-2 py-1 font-mono text-[11px] text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
+                />
+                <select
+                  value={["3.11.9", "3.12.8", "3.13.1"].includes(pythonVersion) ? pythonVersion : "custom"}
+                  onChange={(e) => {
+                    if (e.target.value !== "custom") setPythonVersion(e.target.value);
+                  }}
+                  disabled={pioBusy}
+                  className="rounded border border-[#C8CDD2] bg-white px-2 py-1 text-[11px] text-[#1E1E1E]"
+                >
+                  <option value="3.12.8">Python 3.12.8 (Recommended)</option>
+                  <option value="3.11.9">Python 3.11.9</option>
+                  <option value="3.13.1">Python 3.13.1</option>
+                  <option value="custom">Custom</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={pioBusy || !pythonVersion.trim()}
+                  onClick={() => onInstallPythonAndPio(pythonVersion.trim())}
+                  className="flex shrink-0 items-center gap-1 rounded border border-[#0066B8] bg-[#0066B8] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#005599] disabled:opacity-50"
+                >
+                  <Download className="h-3 w-3" />
+                  {pioBusy ? "Installing..." : "Install Python + PIO"}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -1,20 +1,33 @@
 mod mock_hil;
+mod project;
+mod serial_ports;
 
-use mock_hil::MockHilDeviceStream;
+use mock_hil::{MockHilDeviceStream, MockProjectContext};
+use project::{
+    add_project_file_on_disk, create_project_on_disk, open_project_from_disk,
+    save_project_file_on_disk, set_top_module_on_disk, ProjectManifest, ProjectState,
+};
+use serial_ports::{scan_serial_ports_windows, DetectedSerialPort};
 use openfpga_hw::{
-    apply_input_arbitration, list_esp32_s3_ports, ClockControl, EspPortInfo, HilSession,
-    HostInputFrame,
+    apply_input_arbitration, check_pio_toolchain as hw_check_pio, detect_jtag_devices,
+    install_pio_toolchain as hw_install_pio, install_pio_with_python_exe,
+    install_python_from_installer, isolated_pio_core_dir, list_esp32_s3_ports,
+    program_fpga_bitstream, run_esp32_flash, ClockControl, DeviceTelemetryFrame, EspModel,
+    EspPortInfo, FpgaDetectResult, HilSession, HostInputFrame, PioStatus,
 };
 use openfpga_sta::{
-    parse_rtl_json, parse_yosys_json, run_sta, run_sta_with_xdc, select_module, RtlGraph,
-    StaReport, YosysConfig, YosysRunner,
+    generate_pin_map_header, parse_rtl_json, parse_yosys_json, run_sta, run_sta_with_xdc,
+    select_module, RtlGraph, StaReport, YosysConfig, YosysRunner,
 };
 use openfpga_toolchain::{
     check_oss_cad_suite, default_managed_root, download_and_install_oss_cad_suite,
-    import_offline_archive, resolve_yosys_path, ToolchainStatus,
+    download_binary_file, import_offline_archive, resolve_yosys_path, ToolchainStatus,
 };
-use openfpga_wave::{run_testbench, IlaCaptureBuffer, IlaConfig, SimulationResult, WaveformData};
-use openfpga_xdc::DrcReport;
+use openfpga_wave::{
+    generate_forced_stimulus_vcd, run_testbench, IlaCaptureBuffer, IlaConfig, SimulationConfig,
+    SimulationResult, WaveformData,
+};
+use openfpga_xdc::{validate_xdc_with_mode, DrcReport, TargetMode};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State, Window};
@@ -23,10 +36,38 @@ use tauri::{AppHandle, Emitter, State, Window};
 pub struct AppState {
     pub active_drc: Option<DrcReport>,
     pub active_sta: Option<StaReport>,
+    pub active_top_module: String,
     pub hil_session: Option<HilSession>,
     pub telemetry_task: Option<tauri::async_runtime::JoinHandle<()>>,
     pub input_seq: u16,
     pub ila_buffer: IlaCaptureBuffer,
+    pub mock_context: Arc<Mutex<MockProjectContext>>,
+}
+
+fn sync_mock_context(guard: &AppState, bump_generation: bool) {
+    if let Ok(mut ctx) = guard.mock_context.lock() {
+        let next_gen = if bump_generation {
+            ctx.generation.wrapping_add(1)
+        } else {
+            ctx.generation
+        };
+        *ctx = MockProjectContext::from_drc(
+            guard.active_drc.as_ref(),
+            &guard.active_top_module,
+            next_gen,
+        );
+    }
+}
+
+fn emit_zero_telemetry(app: &AppHandle) {
+    let zero = DeviceTelemetryFrame {
+        seq: 0,
+        outputs_mask: 0,
+        physical_inputs_mask: 0,
+        sim_cycles: 0,
+        status_flags: 0,
+    };
+    let _ = app.emit("hil-telemetry", &zero);
 }
 
 pub type SharedState = Arc<Mutex<AppState>>;
@@ -108,16 +149,32 @@ fn get_active_drc(state: State<'_, SharedState>) -> Result<Option<DrcReport>, St
     Ok(guard.active_drc.clone())
 }
 
+fn parse_target_mode(raw: Option<&str>) -> TargetMode {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("real_fpga") | Some("realfpga") => TargetMode::RealFpga,
+        _ => TargetMode::Esp32Hil,
+    }
+}
+
 #[tauri::command]
 fn validate_xdc(
     app: AppHandle,
     state: State<'_, SharedState>,
     xdc_text: String,
+    top_module: Option<String>,
+    target_mode: Option<String>,
 ) -> Result<DrcReport, String> {
-    let report = openfpga_xdc::validate_xdc(&xdc_text).map_err(|e| e.to_string())?;
+    let mode = parse_target_mode(target_mode.as_deref());
+    let report = validate_xdc_with_mode(&xdc_text, mode).map_err(|e| e.to_string())?;
     {
         let mut guard = state.lock().map_err(|e| e.to_string())?;
         guard.active_drc = Some(report.clone());
+        if let Some(top) = top_module {
+            guard.active_top_module = top;
+        } else if guard.active_top_module.is_empty() {
+            guard.active_top_module = "z720_blinky".to_string();
+        }
+        sync_mock_context(&guard, false);
     }
     let _ = app.emit("drc-updated", &report);
     Ok(report)
@@ -136,6 +193,8 @@ fn run_synthesis_and_sta(
     {
         let mut guard = state.lock().map_err(|e| e.to_string())?;
         guard.active_drc = Some(drc.clone());
+        guard.active_top_module = top_module.clone();
+        sync_mock_context(&guard, false);
     }
     let _ = app.emit("drc-updated", &drc);
 
@@ -174,6 +233,11 @@ fn run_synthesis_and_sta(
 }
 
 #[tauri::command]
+fn scan_serial_ports() -> Result<Vec<DetectedSerialPort>, String> {
+    scan_serial_ports_windows()
+}
+
+#[tauri::command]
 fn list_serial_ports() -> Vec<EspPortInfo> {
     list_esp32_s3_ports()
 }
@@ -187,8 +251,13 @@ fn connect_hil(
 ) -> Result<(), String> {
     disconnect_internal(&state)?;
 
+    let mock_ctx = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        Arc::clone(&guard.mock_context)
+    };
+
     let session = if mock_mode {
-        HilSession::start(MockHilDeviceStream::new())
+        HilSession::start(MockHilDeviceStream::new(mock_ctx))
     } else {
         let port = port_name
             .filter(|s| !s.trim().is_empty())
@@ -332,6 +401,422 @@ fn get_ila_capture(state: State<'_, SharedState>) -> Result<Option<WaveformData>
     Ok(guard.ila_buffer.take_waveform())
 }
 
+#[tauri::command]
+fn simulate_forced_stimulus(config: SimulationConfig) -> Result<WaveformData, String> {
+    Ok(generate_forced_stimulus_vcd(&config))
+}
+
+#[tauri::command]
+fn run_immediate_ila_capture(
+    state: State<'_, SharedState>,
+    config: IlaConfig,
+    sim_config: Option<SimulationConfig>,
+) -> Result<WaveformData, String> {
+    if let Some(sc) = sim_config {
+        if !sc.forces.is_empty() {
+            return Ok(generate_forced_stimulus_vcd(&sc));
+        }
+    }
+
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    if let Some(existing) = guard.ila_buffer.take_waveform() {
+        return Ok(existing);
+    }
+
+    // Synthesize an immediate snapshot of the requested probes if no live frames are buffered yet
+    let depth = config.sample_depth.max(16) as u64;
+    let signals = config
+        .probe_signals
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| {
+            let is_bus = name.contains('[');
+            openfpga_wave::WaveSignal {
+                id: format!("imm_{idx}"),
+                name: name.clone(),
+                width: if name.contains("3:0") {
+                    4
+                } else if name.contains("1:0") {
+                    2
+                } else if name == "outputs_mask" {
+                    16
+                } else {
+                    1
+                },
+                radix: if is_bus {
+                    openfpga_wave::WaveRadix::Hex
+                } else {
+                    openfpga_wave::WaveRadix::Bin
+                },
+                transitions: vec![(0, if is_bus { "0000".into() } else { "0".into() })],
+            }
+        })
+        .collect();
+
+    guard.ila_buffer.arm(config);
+    Ok(WaveformData {
+        timescale: "1ns".to_string(),
+        end_time: depth.saturating_sub(1),
+        signals,
+    })
+}
+
+#[tauri::command]
+fn create_project(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    project_dir: String,
+    project_name: String,
+    default_lang: String,
+) -> Result<ProjectState, String> {
+    let proj = create_project_on_disk(&project_dir, &project_name, &default_lang)?;
+    {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.active_drc = None;
+        guard.active_sta = None;
+        guard.active_top_module = proj.manifest.top_module.clone();
+        sync_mock_context(&guard, true);
+    }
+    let _ = app.emit("project-changed", &proj.manifest);
+    emit_zero_telemetry(&app);
+    Ok(proj)
+}
+
+#[tauri::command]
+fn open_project(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    project_dir: String,
+) -> Result<ProjectState, String> {
+    let proj = open_project_from_disk(&project_dir)?;
+    {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.active_drc = None;
+        guard.active_sta = None;
+        guard.active_top_module = proj.manifest.top_module.clone();
+        sync_mock_context(&guard, true);
+    }
+    let _ = app.emit("project-changed", &proj.manifest);
+    emit_zero_telemetry(&app);
+    Ok(proj)
+}
+
+#[tauri::command]
+fn add_project_file(
+    project_dir: String,
+    category: String,
+    rel_path: String,
+    content: String,
+) -> Result<ProjectState, String> {
+    add_project_file_on_disk(&project_dir, &category, &rel_path, &content)
+}
+
+#[tauri::command]
+fn save_project_file(
+    project_dir: String,
+    rel_path: String,
+    content: String,
+) -> Result<(), String> {
+    save_project_file_on_disk(&project_dir, &rel_path, &content)
+}
+
+#[tauri::command]
+fn set_top_module(
+    state: State<'_, SharedState>,
+    project_dir: String,
+    top_module: String,
+    is_sim: bool,
+) -> Result<ProjectManifest, String> {
+    let manifest = set_top_module_on_disk(&project_dir, &top_module, is_sim)?;
+    if !is_sim {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.active_top_module = manifest.top_module.clone();
+        sync_mock_context(&guard, false);
+    }
+    Ok(manifest)
+}
+
+#[tauri::command]
+fn build_and_flash_esp32(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    hdl_source: String,
+    xdc_source: String,
+    file_ext: String,
+    top_module: String,
+    com_port: String,
+    project_dir: Option<String>,
+    esp_model: Option<String>,
+) -> Result<String, String> {
+    let trimmed_port = com_port.trim();
+    if trimmed_port.is_empty() {
+        return Err("No COM port selected. Connect an ESP32-S3 over USB first.".to_string());
+    }
+    let detected = scan_serial_ports_windows()?;
+    if !detected
+        .iter()
+        .any(|p| p.port_name.eq_ignore_ascii_case(trimmed_port) && p.is_esp32)
+    {
+        return Err(format!(
+            "No ESP32 device detected on `{trimmed_port}`. Connect an ESP32-S3 over USB and refresh COM ports."
+        ));
+    }
+
+    let drc = openfpga_xdc::validate_xdc(&xdc_source).map_err(|e| e.to_string())?;
+    if !drc.errors.is_empty() {
+        return Err(format!(
+            "XDC validation failed with {} DRC error(s). Fix DRC errors before flashing.",
+            drc.errors.len()
+        ));
+    }
+    {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.active_drc = Some(drc.clone());
+        guard.active_top_module = top_module.clone();
+        sync_mock_context(&guard, false);
+    }
+    let _ = app.emit("drc-updated", &drc);
+
+    let yosys_path = resolve_yosys_path(&default_managed_root())
+        .ok_or_else(|| "Yosys not found. Install or import oss-cad-suite first.".to_string())?;
+
+    let build_dir = match project_dir {
+        Some(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir).join("build"),
+        _ => std::env::temp_dir().join("openfpga_esp_build"),
+    };
+    std::fs::create_dir_all(&build_dir).map_err(|e| e.to_string())?;
+
+    let clean_ext = file_ext.trim_start_matches('.');
+    let hdl_path = build_dir.join(format!("{top_module}.{clean_ext}"));
+    let cxxrtl_path = build_dir.join("design_cxxrtl.cpp");
+    let pin_map_path = build_dir.join("pin_map.h");
+    std::fs::write(&hdl_path, &hdl_source).map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "flash-log",
+        format!("[CXXRTL] Generating C++ model for `{top_module}`..."),
+    );
+    let runner = YosysRunner::new(YosysConfig {
+        yosys_path: Some(yosys_path),
+        extra_args: Vec::new(),
+    });
+    runner
+        .generate_cxxrtl(&hdl_path, &top_module, &cxxrtl_path)
+        .map_err(|e| e.to_string())?;
+
+    let pin_header = generate_pin_map_header(&drc, &top_module);
+    std::fs::write(&pin_map_path, &pin_header).map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "flash-log",
+        format!(
+            "[CXXRTL] Saved design_cxxrtl.cpp and pin_map.h to {}",
+            build_dir.display()
+        ),
+    );
+
+    // Stage into firmware/esp32s3_hil/include if template is present
+    let fw_candidates = [
+        std::path::PathBuf::from("firmware/esp32s3_hil"),
+        std::path::PathBuf::from("../firmware/esp32s3_hil"),
+        std::path::PathBuf::from("../../firmware/esp32s3_hil"),
+    ];
+    let fw_dir = fw_candidates
+        .into_iter()
+        .find(|p| p.join("platformio.ini").is_file())
+        .unwrap_or_else(|| build_dir.clone());
+
+    let model = EspModel::from_id(esp_model.as_deref());
+    if fw_dir.join("platformio.ini").is_file() {
+        let inc_dir = fw_dir.join("include");
+        let _ = std::fs::create_dir_all(&inc_dir);
+        let _ = std::fs::copy(&cxxrtl_path, inc_dir.join("design_cxxrtl.cpp"));
+        let _ = std::fs::copy(&pin_map_path, inc_dir.join("pin_map.h"));
+        std::fs::write(fw_dir.join("platformio.ini"), model.render_platformio_ini())
+            .map_err(|e| e.to_string())?;
+        let _ = app.emit(
+            "flash-log",
+            format!("[PIO] Configured platformio.ini for board `{}`", model.pio_board()),
+        );
+    }
+
+    run_esp32_flash(&fw_dir, &build_dir, &com_port, |line| {
+        let _ = app.emit("flash-log", &line);
+    })
+    .map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "Successfully built and flashed `{top_module}` ({}) on {com_port}.",
+        model.pio_board()
+    ))
+}
+
+#[tauri::command]
+fn detect_real_fpgas() -> Result<FpgaDetectResult, String> {
+    let yosys_path = resolve_yosys_path(&default_managed_root())
+        .ok_or_else(|| "oss-cad-suite not found. Install or import toolchain first.".to_string())?;
+    let oss_root = yosys_path
+        .parent()
+        .and_then(|bin| bin.parent())
+        .ok_or_else(|| "Could not resolve oss-cad-suite root directory.".to_string())?;
+
+    detect_jtag_devices(oss_root).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn program_real_fpga(
+    app: AppHandle,
+    bitstream_path: String,
+    board: Option<String>,
+    cable: Option<String>,
+    write_flash: bool,
+) -> Result<String, String> {
+    let yosys_path = resolve_yosys_path(&default_managed_root())
+        .ok_or_else(|| "oss-cad-suite not found. Install or import toolchain first.".to_string())?;
+    let oss_root = yosys_path
+        .parent()
+        .and_then(|bin| bin.parent())
+        .ok_or_else(|| "Could not resolve oss-cad-suite root directory.".to_string())?;
+
+    let _ = app.emit(
+        "flash-log",
+        format!("[JTAG] Programming FPGA with `{bitstream_path}`..."),
+    );
+
+    let log = program_fpga_bitstream(
+        oss_root,
+        std::path::Path::new(&bitstream_path),
+        board.as_deref(),
+        cable.as_deref(),
+        write_flash,
+    )
+    .map_err(|e| e.to_string())?;
+
+    for line in log.lines().filter(|l| !l.trim().is_empty()) {
+        let _ = app.emit("flash-log", line);
+    }
+
+    Ok(log)
+}
+
+#[tauri::command]
+fn import_custom_xdc(project_dir: String, source_path: String) -> Result<ProjectState, String> {
+    let src = std::path::PathBuf::from(source_path.trim());
+    if !src.is_file() {
+        return Err(format!("XDC file not found at `{}`", src.display()));
+    }
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid XDC filename".to_string())?;
+    let content = std::fs::read_to_string(&src).map_err(|e| e.to_string())?;
+    add_project_file_on_disk(&project_dir, "xdc", file_name, &content)
+}
+
+#[tauri::command]
+fn check_pio_toolchain() -> Result<PioStatus, String> {
+    Ok(hw_check_pio())
+}
+
+#[tauri::command]
+fn install_pio_toolchain(app: AppHandle) -> Result<PioStatus, String> {
+    hw_install_pio(|line| {
+        let _ = app.emit("flash-log", &line);
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_python_and_pio(
+    app: AppHandle,
+    python_version: String,
+    clean_reinstall: Option<bool>,
+) -> Result<PioStatus, String> {
+    let ver = python_version.trim().to_string();
+    if ver.is_empty()
+        || !ver
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
+    {
+        return Err(format!("Invalid Python version `{ver}` (expected e.g. 3.12.8)."));
+    }
+
+    let managed_root = default_managed_root();
+    let target_dir = managed_root.join(format!("python-{ver}"));
+    let iso_pio = isolated_pio_core_dir();
+
+    if clean_reinstall.unwrap_or(false) {
+        let _ = app.emit(
+            "flash-log",
+            format!(
+                "[PYTHON+PIO] Clean reinstall: removing {} and {}",
+                target_dir.display(),
+                iso_pio.display()
+            ),
+        );
+        if target_dir.exists() {
+            let _ = tokio::fs::remove_dir_all(&target_dir).await;
+        }
+        if iso_pio.exists() {
+            let _ = tokio::fs::remove_dir_all(&iso_pio).await;
+        }
+    }
+
+    let _ = tokio::fs::create_dir_all(&iso_pio).await;
+    let python_exe_target = target_dir.join("python.exe");
+
+    if !python_exe_target.is_file() {
+        let url = format!("https://www.python.org/ftp/python/{ver}/python-{ver}-amd64.exe");
+        let installer_path = std::env::temp_dir().join(format!("python-{ver}-amd64.exe"));
+        let _ = app.emit("flash-log", format!("[PYTHON] Downloading {url}..."));
+
+        let app_clone = app.clone();
+        download_binary_file(&url, &installer_path, move |progress| {
+            let _ = app_clone.emit("toolchain-progress", &progress);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let app_for_blocking = app.clone();
+        let installer_owned = installer_path.clone();
+        let target_owned = target_dir.clone();
+        let installed_py = tokio::task::spawn_blocking(move || {
+            install_python_from_installer(&installer_owned, &target_owned, |line| {
+                let _ = app_for_blocking.emit("flash-log", &line);
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+        let _ = tokio::fs::remove_file(&installer_path).await;
+
+        let app_for_pio = app.clone();
+        return tokio::task::spawn_blocking(move || {
+            install_pio_with_python_exe(&installed_py, |line| {
+                let _ = app_for_pio.emit("flash-log", &line);
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string());
+    }
+
+    let app_for_pio = app.clone();
+    tokio::task::spawn_blocking(move || {
+        install_pio_with_python_exe(&python_exe_target, |line| {
+            let _ = app_for_pio.emit("flash-log", &line);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(path.trim()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -347,6 +832,22 @@ pub fn run() {
             run_hdl_testbench,
             arm_ila_trigger,
             get_ila_capture,
+            simulate_forced_stimulus,
+            run_immediate_ila_capture,
+            create_project,
+            open_project,
+            add_project_file,
+            save_project_file,
+            set_top_module,
+            build_and_flash_esp32,
+            detect_real_fpgas,
+            program_real_fpga,
+            import_custom_xdc,
+            check_pio_toolchain,
+            install_pio_toolchain,
+            install_python_and_pio,
+            read_text_file,
+            scan_serial_ports,
             list_serial_ports,
             connect_hil,
             disconnect_hil,

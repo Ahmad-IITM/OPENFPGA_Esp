@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
+  ChevronDown,
+  ChevronUp,
   Move,
   Pause,
   Play,
@@ -21,6 +23,7 @@ export function VirtualBoardWindow() {
   const [virtualInputsMask, setVirtualInputsMask] = useState(0);
   const [clockControl, setClockControl] = useState(1);
   const [calibrateMode, setCalibrateMode] = useState(false);
+  const [pinDrawerOpen, setPinDrawerOpen] = useState(true);
 
   useEffect(() => {
     invoke<DrcReport | null>("get_active_drc")
@@ -38,6 +41,13 @@ export function VirtualBoardWindow() {
       setDrc(e.payload);
     });
 
+    const unlistenProject = listen("project-changed", () => {
+      setDrc(null);
+      setTelemetry(null);
+      setFps(0);
+      setVirtualInputsMask(0);
+    });
+
     const timer = window.setInterval(() => {
       setFps(frameCountRef.current);
       frameCountRef.current = 0;
@@ -47,6 +57,7 @@ export function VirtualBoardWindow() {
       window.clearInterval(timer);
       unlistenTelem.then((fn) => fn()).catch(() => {});
       unlistenDrc.then((fn) => fn()).catch(() => {});
+      unlistenProject.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -63,6 +74,14 @@ export function VirtualBoardWindow() {
       // Ignore if HIL session is not connected yet
     }
   };
+
+  const outputsMask = telemetry?.outputs_mask ?? 0;
+  const physicalInputsMask = telemetry?.physical_inputs_mask ?? 0;
+
+  const inputBindings =
+    drc?.bindings.filter((b) => b.direction === "Input") ?? [];
+  const outputBindings =
+    drc?.bindings.filter((b) => b.direction === "Output") ?? [];
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F8F9FA]">
@@ -136,6 +155,142 @@ export function VirtualBoardWindow() {
         calibrateMode={calibrateMode}
         onUpdateInputs={(mask) => sendInputs(mask, clockControl)}
       />
+
+      {/* Live Pin I/O (ESP32-S3 <-> Z7-20) Mirror Drawer */}
+      <section className="shrink-0 border-t border-[#C8CDD2] bg-white">
+        <button
+          type="button"
+          onClick={() => setPinDrawerOpen((v) => !v)}
+          className="flex h-7 w-full items-center justify-between bg-[#E6E8EB] px-3 text-[11px] font-semibold text-[#1E1E1E] hover:bg-[#DCE0E4]"
+        >
+          <span>
+            Live Pin I/O (ESP32-S3 &harr; Z7-20)
+            {drc ? ` — ${drc.bindings.length} mapped pins` : " — No XDC bound"}
+          </span>
+          {pinDrawerOpen ? (
+            <ChevronDown className="h-3.5 w-3.5 text-[#5A626A]" />
+          ) : (
+            <ChevronUp className="h-3.5 w-3.5 text-[#5A626A]" />
+          )}
+        </button>
+
+        {pinDrawerOpen && (
+          <div className="grid max-h-48 grid-cols-1 gap-3 overflow-y-auto p-2.5 md:grid-cols-2">
+            {/* Inputs Table */}
+            <div className="rounded border border-[#C8CDD2]">
+              <div className="border-b border-[#C8CDD2] bg-[#F5F6F7] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#5A626A]">
+                Inputs (ESP32-S3 &amp; Virtual &rarr; Design)
+              </div>
+              {inputBindings.length === 0 ? (
+                <div className="p-2 text-[11px] text-[#5A626A]">
+                  No input pins constrained in active XDC.
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left font-mono text-[11px]">
+                  <thead className="border-b border-[#E6E8EB] bg-[#F8F9FA] text-[10px] text-[#5A626A]">
+                    <tr>
+                      <th className="px-2 py-1">Port</th>
+                      <th className="px-2 py-1">Z7-20</th>
+                      <th className="px-2 py-1">ESP32</th>
+                      <th className="px-2 py-1">Source</th>
+                      <th className="px-2 py-1 text-right">State</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6E8EB]">
+                    {inputBindings.map((b) => {
+                      const bit = b.bit_index ?? 0;
+                      const isPhys = b.control_mode === "PhysicalLocked";
+                      const val = isPhys
+                        ? (physicalInputsMask >> bit) & 1
+                        : (virtualInputsMask >> bit) & 1;
+                      return (
+                        <tr key={b.port_name}>
+                          <td className="px-2 py-0.5 font-medium">{b.port_name}</td>
+                          <td className="px-2 py-0.5 text-[#5A626A]">
+                            {b.package_pin}
+                          </td>
+                          <td className="px-2 py-0.5">GPIO{b.esp32_gpio}</td>
+                          <td className="px-2 py-0.5">
+                            <span
+                              className={`rounded px-1 text-[9px] font-semibold ${
+                                isPhys
+                                  ? "bg-[#FFF4E5] text-[#B25E00]"
+                                  : "bg-[#F0F0F0] text-[#5A626A]"
+                              }`}
+                            >
+                              {isPhys ? "ESP32 PHYS" : "Virtual"}
+                            </span>
+                          </td>
+                          <td className="px-2 py-0.5 text-right">
+                            <span
+                              className={`inline-block min-w-5 rounded px-1.5 text-center text-[10px] font-bold ${
+                                val === 1
+                                  ? "bg-[#E6F4EA] text-[#1A7F37]"
+                                  : "bg-[#F0F0F0] text-[#5A626A]"
+                              }`}
+                            >
+                              {val}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {/* Outputs Table */}
+            <div className="rounded border border-[#C8CDD2]">
+              <div className="border-b border-[#C8CDD2] bg-[#F5F6F7] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#5A626A]">
+                Outputs (Design &rarr; Z7-20 &amp; ESP32-S3 GPIO)
+              </div>
+              {outputBindings.length === 0 ? (
+                <div className="p-2 text-[11px] text-[#5A626A]">
+                  No output pins constrained in active XDC.
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left font-mono text-[11px]">
+                  <thead className="border-b border-[#E6E8EB] bg-[#F8F9FA] text-[10px] text-[#5A626A]">
+                    <tr>
+                      <th className="px-2 py-1">Port</th>
+                      <th className="px-2 py-1">Z7-20</th>
+                      <th className="px-2 py-1">ESP32</th>
+                      <th className="px-2 py-1 text-right">State</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6E8EB]">
+                    {outputBindings.map((b) => {
+                      const bit = b.bit_index ?? 0;
+                      const val = (outputsMask >> bit) & 1;
+                      return (
+                        <tr key={b.port_name}>
+                          <td className="px-2 py-0.5 font-medium">{b.port_name}</td>
+                          <td className="px-2 py-0.5 text-[#5A626A]">
+                            {b.package_pin}
+                          </td>
+                          <td className="px-2 py-0.5">GPIO{b.esp32_gpio}</td>
+                          <td className="px-2 py-0.5 text-right">
+                            <span
+                              className={`inline-block min-w-5 rounded px-1.5 text-center text-[10px] font-bold ${
+                                val === 1
+                                  ? "bg-[#E6F4EA] text-[#1A7F37]"
+                                  : "bg-[#F0F0F0] text-[#5A626A]"
+                              }`}
+                            >
+                              {val}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

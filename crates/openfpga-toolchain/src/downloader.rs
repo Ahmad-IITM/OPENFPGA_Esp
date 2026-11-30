@@ -45,7 +45,7 @@ pub enum ToolchainError {
     #[error("offline archive not found at `{0}`")]
     ArchiveNotFound(PathBuf),
 
-    #[error("unsupported archive format `{0}` (expected .zip or .exe)")]
+    #[error("unsupported archive format `{0}` (expected .tgz, .tar.gz, .zip, or .exe)")]
     UnsupportedArchiveFormat(PathBuf),
 
     #[error("self-extracting archive failed with exit code {exit_code:?}: {stderr}")]
@@ -59,11 +59,129 @@ pub enum ToolchainError {
 
     #[error("background extraction task failed: {0}")]
     JoinError(String),
+
+    #[error("could not find a Windows x64 asset in the latest oss-cad-suite GitHub release")]
+    ReleaseAssetNotFound,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRelease {
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+const DEFAULT_LATEST_API_URL: &str =
+    "https://api.github.com/repos/YosysHQ/oss-cad-suite-build/releases/latest";
+
+/// Download a binary file (e.g. a Python installer `.exe`) from `url` to `dest_path`.
+pub async fn download_binary_file<F>(
+    url: &str,
+    dest_path: &Path,
+    on_progress: F,
+) -> Result<(), ToolchainError>
+where
+    F: Fn(ToolchainProgress) + Send + Sync,
+{
+    if let Some(parent) = dest_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let response = reqwest::get(url).await?;
+    if !response.status().is_success() {
+        return Err(ToolchainError::HttpStatus {
+            status: response.status().as_u16(),
+            url: url.to_string(),
+        });
+    }
+
+    let total_bytes = response.content_length();
+    let mut file = tokio::fs::File::create(dest_path).await?;
+    let mut stream = response.bytes_stream();
+    let mut bytes_downloaded: u64 = 0;
+
+    on_progress(ToolchainProgress {
+        stage: ToolchainStage::Downloading,
+        bytes_downloaded: 0,
+        total_bytes,
+        percent: 0.0,
+    });
+
+    while let Some(chunk) = stream.next().await {
+        let data = chunk?;
+        file.write_all(&data).await?;
+        bytes_downloaded = bytes_downloaded.saturating_add(data.len() as u64);
+        let percent = total_bytes
+            .filter(|&total| total > 0)
+            .map(|total| ((bytes_downloaded as f64 / total as f64) * 100.0) as f32)
+            .unwrap_or(0.0);
+        on_progress(ToolchainProgress {
+            stage: ToolchainStage::Downloading,
+            bytes_downloaded,
+            total_bytes,
+            percent,
+        });
+    }
+
+    file.flush().await?;
+    Ok(())
+}
+
+/// Query GitHub's latest `oss-cad-suite-build` release and return the
+/// `browser_download_url` for `oss-cad-suite-windows-x64-*.exe` (or `.zip` fallback).
+pub async fn resolve_latest_windows_asset_url() -> Result<String, ToolchainError> {
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(DEFAULT_LATEST_API_URL)
+        .header(reqwest::header::USER_AGENT, "OpenFPGA-ESP")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Err(ToolchainError::HttpStatus {
+            status: resp.status().as_u16(),
+            url: DEFAULT_LATEST_API_URL.to_string(),
+        });
+    }
+
+    let body = resp.text().await?;
+    let release: GitHubRelease = serde_json::from_str(&body)
+        .map_err(|e| ToolchainError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
+
+    if let Some(tgz) = release.assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        n.starts_with("oss-cad-suite-windows-x64-") && n.ends_with(".tgz")
+    }) {
+        return Ok(tgz.browser_download_url.clone());
+    }
+
+    if let Some(exe) = release.assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        n.starts_with("oss-cad-suite-windows-x64-") && n.ends_with(".exe")
+    }) {
+        return Ok(exe.browser_download_url.clone());
+    }
+
+    if let Some(zip) = release.assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        n.starts_with("oss-cad-suite-windows-x64-") && n.ends_with(".zip")
+    }) {
+        return Ok(zip.browser_download_url.clone());
+    }
+
+    Err(ToolchainError::ReleaseAssetNotFound)
 }
 
 /// Download and install `oss-cad-suite` from `url` into `root`, emitting progress updates.
 ///
 /// Supports `.zip` archives and official Windows `.exe` self-extracting archives.
+/// When `url` is the generic GitHub `releases/latest/download/oss-cad-suite-windows-x64.*`
+/// URL, it automatically resolves the dated release asset filename via the GitHub API.
 pub async fn download_and_install_oss_cad_suite<F>(
     root: &Path,
     url: &str,
@@ -74,22 +192,35 @@ where
 {
     tokio::fs::create_dir_all(root).await?;
 
-    let is_exe = url
+    let resolved_url = if url.contains("YosysHQ/oss-cad-suite-build/releases/latest/download/oss-cad-suite-windows-x64") {
+        resolve_latest_windows_asset_url().await?
+    } else {
+        url.to_string()
+    };
+
+    let clean_url = resolved_url
         .split('?')
         .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase()
-        .ends_with(".exe");
-    let ext = if is_exe { "exe" } else { "zip" };
+        .unwrap_or(&resolved_url)
+        .to_ascii_lowercase();
+    let ext = if clean_url.ends_with(".tar.gz") {
+        "tar.gz"
+    } else if clean_url.ends_with(".tgz") {
+        "tgz"
+    } else if clean_url.ends_with(".exe") {
+        "exe"
+    } else {
+        "zip"
+    };
 
     let part_path = root.join(format!("oss-cad-suite-download.{ext}.part"));
     let archive_path = root.join(format!("oss-cad-suite-download.{ext}"));
 
-    let response = reqwest::get(url).await?;
+    let response = reqwest::get(&resolved_url).await?;
     if !response.status().is_success() {
         return Err(ToolchainError::HttpStatus {
             status: response.status().as_u16(),
-            url: url.to_string(),
+            url: resolved_url,
         });
     }
 
@@ -136,7 +267,7 @@ where
     result
 }
 
-/// Extract a `.zip` or Windows self-extracting `.exe` archive into `root` and verify `yosys`.
+/// Extract a `.tgz`, `.tar.gz`, `.zip`, or Windows self-extracting `.exe` archive into `root` and verify `yosys`.
 pub(crate) async fn extract_archive<F>(
     root: &Path,
     archive_path: &Path,
@@ -145,10 +276,11 @@ pub(crate) async fn extract_archive<F>(
 where
     F: Fn(ToolchainProgress) + Send + Sync,
 {
-    let ext = archive_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
+    let lower_name = archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
 
     on_progress(ToolchainProgress {
         stage: ToolchainStage::Extracting,
@@ -157,33 +289,43 @@ where
         percent: 0.0,
     });
 
-    match ext.as_deref() {
-        Some("zip") => {
-            let root_owned = root.to_path_buf();
-            let archive_owned = archive_path.to_path_buf();
-            tokio::task::spawn_blocking(move || extract_zip_sync(&archive_owned, &root_owned))
-                .await
-                .map_err(|e| ToolchainError::JoinError(e.to_string()))??;
+    if lower_name.ends_with(".tgz") || lower_name.ends_with(".tar.gz") {
+        let output = Command::new("tar")
+            .arg("-xzf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(root)
+            .output()
+            .await?;
+        if !output.status.success() {
+            return Err(ToolchainError::ExtractorFailed {
+                exit_code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
         }
-        Some("exe") => {
-            let out_flag = format!("-o{}", root.display());
-            let output = Command::new(archive_path)
-                .arg("-y")
-                .arg(&out_flag)
-                .output()
-                .await?;
-            if !output.status.success() {
-                return Err(ToolchainError::ExtractorFailed {
-                    exit_code: output.status.code(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                });
-            }
+    } else if lower_name.ends_with(".zip") {
+        let root_owned = root.to_path_buf();
+        let archive_owned = archive_path.to_path_buf();
+        tokio::task::spawn_blocking(move || extract_zip_sync(&archive_owned, &root_owned))
+            .await
+            .map_err(|e| ToolchainError::JoinError(e.to_string()))??;
+    } else if lower_name.ends_with(".exe") {
+        let out_flag = format!("-o{}", root.display());
+        let output = Command::new(archive_path)
+            .arg("-y")
+            .arg(&out_flag)
+            .output()
+            .await?;
+        if !output.status.success() {
+            return Err(ToolchainError::ExtractorFailed {
+                exit_code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
         }
-        _ => {
-            return Err(ToolchainError::UnsupportedArchiveFormat(
-                archive_path.to_path_buf(),
-            ));
-        }
+    } else {
+        return Err(ToolchainError::UnsupportedArchiveFormat(
+            archive_path.to_path_buf(),
+        ));
     }
 
     on_progress(ToolchainProgress {

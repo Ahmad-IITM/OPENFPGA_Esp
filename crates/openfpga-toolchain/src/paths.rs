@@ -27,17 +27,18 @@ pub fn default_managed_root() -> PathBuf {
     }
 }
 
-/// Verify whether `oss-cad-suite/bin/yosys.exe` (or `bin/yosys`) exists under `root`.
+/// Verify whether `oss-cad-suite/bin/yosys.exe` or `bin/yosys.exe` (or non-Windows `yosys`) exists under `root`.
 pub fn check_oss_cad_suite(root: &Path) -> ToolchainStatus {
-    let suite_dir = root.join("oss-cad-suite");
-    let bin_dir = suite_dir.join("bin");
-
-    for candidate in [bin_dir.join("yosys.exe"), bin_dir.join("yosys")] {
-        if candidate.is_file() {
-            return ToolchainStatus::Ready {
-                root_dir: suite_dir,
-                yosys_path: candidate,
-            };
+    let nested_root = root.join("oss-cad-suite");
+    for base_dir in [nested_root.as_path(), root] {
+        let bin_dir = base_dir.join("bin");
+        for candidate in [bin_dir.join("yosys.exe"), bin_dir.join("yosys")] {
+            if candidate.is_file() {
+                return ToolchainStatus::Ready {
+                    root_dir: base_dir.to_path_buf(),
+                    yosys_path: candidate,
+                };
+            }
         }
     }
 

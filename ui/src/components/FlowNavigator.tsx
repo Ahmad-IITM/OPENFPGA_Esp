@@ -7,18 +7,22 @@ import {
   ChevronRight,
   Clock,
   Cpu,
-  FileCode,
+  FilePlus,
   FileText,
   FolderKanban,
+  FolderOpen,
+  FolderPlus,
   GitBranch,
   Play,
   PlayCircle,
-  Plug,
   Settings,
-  Unplug,
+  Zap,
 } from "lucide-react";
 
 export type FlowAction =
+  | "new-project"
+  | "open-project"
+  | "add-source"
   | "summary"
   | "hdl"
   | "xdc"
@@ -31,15 +35,19 @@ export type FlowAction =
   | "timing"
   | "board"
   | "ila"
-  | "toggle-hil"
+  | "flash"
+  | "real-fpga"
+  | "import-xdc"
   | "validate-xdc";
 
 interface FlowNavigatorProps {
   activeAction: FlowAction | null;
-  connected: boolean;
   simBusy: boolean;
   elaborateBusy: boolean;
   synthBusy: boolean;
+  flashBusy: boolean;
+  esp32Detected: boolean;
+  selectedPort: string;
   onAction: (action: FlowAction) => void;
 }
 
@@ -51,15 +59,19 @@ interface SectionConfig {
     label: string;
     icon: typeof Cpu;
     busy?: boolean;
+    disabled?: boolean;
+    title?: string;
   }>;
 }
 
 export function FlowNavigator({
   activeAction,
-  connected,
   simBusy,
   elaborateBusy,
   synthBusy,
+  flashBusy,
+  esp32Detected,
+  selectedPort,
   onAction,
 }: FlowNavigatorProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -67,15 +79,23 @@ export function FlowNavigator({
   const toggle = (id: string) =>
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
 
+  const flashDisabled = !esp32Detected || !selectedPort || flashBusy;
+  const flashTooltip = !esp32Detected
+    ? "Connect an ESP32-S3 over USB to enable flashing"
+    : !selectedPort
+      ? "Select an ESP32 COM port to flash"
+      : "Generate CXXRTL + pin_map.h and flash ESP32-S3";
+
   const sections: SectionConfig[] = [
     {
       id: "project",
       title: "PROJECT MANAGER",
       items: [
+        { action: "toolchain", label: "Settings", icon: Settings },
+        { action: "add-source", label: "Add Sources", icon: FilePlus },
+        { action: "new-project", label: "New Project", icon: FolderPlus },
+        { action: "open-project", label: "Open Project", icon: FolderOpen },
         { action: "summary", label: "Project Summary", icon: FolderKanban },
-        { action: "hdl", label: "Design Sources", icon: FileCode },
-        { action: "xdc", label: "Constraints (.xdc)", icon: FileText },
-        { action: "toolchain", label: "Settings / Toolchain", icon: Settings },
       ],
     },
     {
@@ -108,7 +128,7 @@ export function FlowNavigator({
       items: [
         {
           action: "synth",
-          label: synthBusy ? "Running Synthesis..." : "Run Synthesis & STA",
+          label: synthBusy ? "Running Synthesis..." : "Run Synthesis",
           icon: Play,
           busy: synthBusy,
         },
@@ -118,7 +138,7 @@ export function FlowNavigator({
     },
     {
       id: "hw",
-      title: "HARDWARE MANAGER",
+      title: "PROGRAM AND DEBUG",
       items: [
         { action: "board", label: "Open Virtual Z7-20 Board", icon: Cpu },
         {
@@ -127,9 +147,22 @@ export function FlowNavigator({
           icon: Activity,
         },
         {
-          action: "toggle-hil",
-          label: connected ? "Disconnect ESP32-S3" : "Connect ESP32-S3",
-          icon: connected ? Unplug : Plug,
+          action: "flash",
+          label: flashBusy ? "Flashing ESP32-S3..." : "Program ESP32-S3",
+          icon: Zap,
+          busy: flashBusy,
+          disabled: flashDisabled,
+          title: flashTooltip,
+        },
+        {
+          action: "real-fpga",
+          label: "Connect Real FPGA (JTAG)",
+          icon: Cpu,
+        },
+        {
+          action: "import-xdc",
+          label: "Import Custom XDC",
+          icon: FileText,
         },
         {
           action: "validate-xdc",
@@ -141,7 +174,7 @@ export function FlowNavigator({
   ];
 
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-[#C8CDD2] bg-[#F5F6F7] select-none">
+    <aside className="flex w-52 shrink-0 flex-col border-r border-[#C8CDD2] bg-[#F5F6F7] select-none">
       <div className="flex h-7 items-center border-b border-[#C8CDD2] bg-[#E6E8EB] px-2.5 text-[11px] font-semibold tracking-wide text-[#1E1E1E]">
         Flow Navigator
       </div>
@@ -166,15 +199,16 @@ export function FlowNavigator({
 
               {!isCollapsed && (
                 <div className="py-0.5">
-                  {sec.items.map(({ action, label, icon: Icon, busy }) => {
+                  {sec.items.map(({ action, label, icon: Icon, busy, disabled, title }) => {
                     const isActive = activeAction === action;
                     return (
                       <button
                         key={action}
                         type="button"
-                        disabled={busy}
+                        disabled={busy || disabled}
+                        title={title}
                         onClick={() => onAction(action)}
-                        className={`flex w-full items-center gap-2 border-l-2 px-3 py-1.5 text-left text-[12px] transition disabled:opacity-50 ${
+                        className={`flex w-full items-center gap-2 border-l-2 px-3 py-1.5 text-left text-[12px] transition disabled:cursor-not-allowed disabled:opacity-45 ${
                           isActive
                             ? "border-[#0066B8] bg-[#DCEBF7]/70 font-medium text-[#0066B8]"
                             : "border-transparent text-[#1E1E1E] hover:bg-[#E6E8EB]/70"

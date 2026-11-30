@@ -3,5 +3,9 @@ name = "openfpga-wave"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "VCD waveform parser, iverilog/ghdl testbench runner, and ILA/VLA capture engine"
 
 [dependencies]
+openfpga-hw = { path = "../openfpga-hw" }
+serde = { workspace = true }
+thiserror = { workspace = true }

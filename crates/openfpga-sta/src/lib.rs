@@ -1,14 +1,19 @@
-//! XC7 utilization, native Windows Yosys runner, and educational `petgraph` STA engine.
+//! XC7 utilization, native Windows Yosys runner, RTL elaboration, and educational `petgraph` STA engine.
 
+pub mod cxxrtl;
 pub mod netlist;
+pub mod rtl;
 pub mod timing;
 pub mod yosys;
+
+pub use cxxrtl::generate_pin_map_header;
 
 pub use netlist::{
     compute_utilization, parse_yosys_json, select_module, NetBit, NetlistError, UtilizationReport,
     YosysCell, YosysJson, YosysModule, YosysNetname, YosysPort, Z720_MAX_BRAM36, Z720_MAX_DSP48,
     Z720_MAX_FFS, Z720_MAX_LUTS,
 };
+pub use rtl::{classify_cell_type, parse_rtl_json, RtlCell, RtlDirection, RtlGraph, RtlNet, RtlPort};
 pub use timing::{
     estimated_cell_delay_ns, estimated_net_routing_ns, is_flip_flop, run_sta, run_sta_with_xdc,
     CriticalPathNode, StaError, StaReport,
@@ -181,6 +186,50 @@ create_clock -add -name sys_clk -period 10.0 -waveform {0 5} [get_ports { clk }]
         let (_, module) = select_module(&netlist, Some("comb_loop")).unwrap();
         let err = run_sta(module, 10.0).unwrap_err();
         assert!(matches!(err, StaError::CombinationalLoop { .. }));
+    }
+
+    #[test]
+    fn parse_elaborated_rtl_graph_via_public_api() {
+        let json = r#"{
+            "modules": {
+                "counter": {
+                    "ports": {
+                        "clk": { "direction": "input", "bits": [2] },
+                        "cnt": { "direction": "output", "bits": [3, 4, 5, 6] }
+                    },
+                    "cells": {
+                        "$add_0": {
+                            "type": "$add",
+                            "port_directions": { "A": "input", "B": "input", "Y": "output" },
+                            "connections": { "A": [3, 4, 5, 6], "B": ["1"], "Y": [7, 8, 9, 10] }
+                        },
+                        "$dff_0": {
+                            "type": "$dff",
+                            "port_directions": { "CLK": "input", "D": "input", "Q": "output" },
+                            "connections": { "CLK": [2], "D": [7, 8, 9, 10], "Q": [3, 4, 5, 6] }
+                        }
+                    },
+                    "netnames": {
+                        "clk": { "bits": [2] },
+                        "cnt": { "bits": [3, 4, 5, 6] },
+                        "next_cnt": { "bits": [7, 8, 9, 10] }
+                    }
+                }
+            }
+        }"#;
+
+        let graph = parse_rtl_json(json, Some("counter")).unwrap();
+        assert_eq!(graph.module_name, "counter");
+        assert_eq!(graph.ports.len(), 2);
+        assert_eq!(graph.cells.len(), 2);
+        assert_eq!(graph.nets.len(), 3);
+
+        let cnt_port = graph.ports.iter().find(|p| p.name == "cnt").unwrap();
+        assert_eq!(cnt_port.direction, RtlDirection::Output);
+        assert_eq!(cnt_port.width, 4);
+
+        assert_eq!(classify_cell_type("$add"), "arithmetic");
+        assert_eq!(classify_cell_type("$dff"), "register");
     }
 
     #[test]

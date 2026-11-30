@@ -142,7 +142,7 @@ export interface RtlGraph {
   nets: RtlNet[];
 }
 
-export type WaveRadix = "Bin" | "Hex" | "Dec";
+export type WaveRadix = "Bin" | "Hex" | "Dec" | "Unsigned";
 
 export interface WaveSignal {
   id: string;
@@ -164,10 +164,16 @@ export interface SimulationResult {
   waveform: WaveformData | null;
 }
 
+export type IlaCaptureMode = "Basic" | "Immediate";
+
 export type IlaTriggerCondition =
   | "RisingEdge"
   | "FallingEdge"
+  | "AnyEdge"
   | { Equals: number }
+  | { NotEquals: number }
+  | { GreaterOrEqual: number }
+  | { LessOrEqual: number }
   | { MaskMatch: { mask: number; value: number } };
 
 export interface IlaConfig {
@@ -176,9 +182,120 @@ export interface IlaConfig {
   condition: IlaTriggerCondition;
   sample_depth: number;
   pre_trigger_samples: number;
+  capture_mode?: IlaCaptureMode;
 }
 
 export type IlaStatus = "Idle" | "Armed" | "Triggered";
+
+export type ForceRadix = "Bin" | "Hex" | "Dec" | "Unsigned";
+
+export type ForceSpec =
+  | {
+      type: "Constant";
+      value: string;
+      radix: ForceRadix;
+      start_time: number | null;
+      duration: number | null;
+    }
+  | {
+      type: "Clock";
+      period: number;
+      duty_pct: number;
+      initial_level: number;
+      phase_delay: number;
+      stop_time: number | null;
+    }
+  | {
+      type: "Pulse";
+      initial_level: number;
+      pulse_level: number;
+      start_time: number;
+      width: number;
+    }
+  | {
+      type: "Pattern";
+      values: string[];
+      step_period: number;
+      repeat: boolean;
+    };
+
+export interface SignalForce {
+  signal: string;
+  width: number;
+  spec: ForceSpec;
+}
+
+export interface SimulationConfig {
+  timescale: string;
+  default_period: number;
+  duration: number;
+  forces: SignalForce[];
+}
+
+export interface ProjectManifest {
+  name: string;
+  part: string;
+  top_module: string;
+  top_tb: string;
+  design_sources: string[];
+  sim_sources: string[];
+  constraints: string[];
+}
+
+export interface ProjectState {
+  project_dir: string;
+  manifest: ProjectManifest;
+  files: Record<string, string>;
+}
+
+export interface RecentProject {
+  name: string;
+  project_dir: string;
+  opened_at: string;
+}
+
+export type TargetMode = "esp32_hil" | "real_fpga";
+
+export interface FpgaDeviceInfo {
+  index: number;
+  cable: string;
+  family: string;
+  device: string;
+  idcode: string;
+}
+
+export interface FpgaDetectResult {
+  devices: FpgaDeviceInfo[];
+  raw_log: string;
+}
+
+export interface PioStatus {
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  is_isolated: boolean;
+  existing_system_pio: string | null;
+  existing_user_pio_dir: boolean;
+  detected_pythons: string[];
+}
+
+export type EspModelId = "esp32-s3-devkitc-1" | "esp32-s2-devkitm-1";
+export type EspModelHint = "Esp32S3DevKit" | "Esp32S2DevKit" | "Auto";
+
+export interface DetectedSerialPort {
+  port_name: string;
+  description: string;
+  vid: string | null;
+  pid: string | null;
+  is_esp32: boolean;
+  detected_esp_model: EspModelHint | null;
+}
+
+export type LayoutPreset =
+  | "default"
+  | "simulation"
+  | "rtl_analysis"
+  | "hardware_debug";
 
 export const DEFAULT_HDL = `module z720_blinky (
     input  logic       sysclk,
@@ -202,20 +319,35 @@ export const DEFAULT_HDL = `module z720_blinky (
 endmodule
 `;
 
-export const DEFAULT_XDC = `# Virtual Z7-20 Clock (125 MHz / 8.00 ns)
+export const DEFAULT_XDC = `# ==============================================================================
+# OpenFPGA-ESP Virtual Z7-20 <-> ESP32-S3 N16R8 Pinout Reference
+# ==============================================================================
+# SYSCLK: H16 -> GPIO18 | SW0..1: M20->GPIO01, M19->GPIO02
+# BTN0..3: D19->GPIO04, D20->GPIO05, L20->GPIO06, L19->GPIO07
+# LD0..3: R14->GPIO08, P14->GPIO09, N16->GPIO10, M14->GPIO11
+# LD4_RGB: N15->GPIO12, G17->GPIO13, L15->GPIO14 | LD5_RGB: M15->GPIO15, L14->GPIO16, G14->GPIO17
+# ==============================================================================
+
+# SYSCLK | Z7-20 Pin: H16 | ESP32-S3 GPIO: GPIO18
 set_property -dict { PACKAGE_PIN H16 IOSTANDARD LVCMOS33 } [get_ports { sysclk }]
 create_clock -add -name sys_clk_pin -period 8.00 -waveform {0 4} [get_ports { sysclk }]
 
-# Switches (SW0 bound physically -> PhysicalLocked; SW1 left virtual)
+# SW0 | Z7-20 Pin: M20 | ESP32-S3 GPIO: GPIO01 (PhysicalLocked; SW1 left virtual)
 set_property -dict { PACKAGE_PIN M20 IOSTANDARD LVCMOS33 } [get_ports { sw[0] }]
 
-# Green LEDs (LD0-LD3) & RGB LED 4
+# LD0 | Z7-20 Pin: R14 | ESP32-S3 GPIO: GPIO08
 set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld[0] }]
+# LD1 | Z7-20 Pin: P14 | ESP32-S3 GPIO: GPIO09
 set_property -dict { PACKAGE_PIN P14 IOSTANDARD LVCMOS33 } [get_ports { ld[1] }]
+# LD2 | Z7-20 Pin: N16 | ESP32-S3 GPIO: GPIO10
 set_property -dict { PACKAGE_PIN N16 IOSTANDARD LVCMOS33 } [get_ports { ld[2] }]
+# LD3 | Z7-20 Pin: M14 | ESP32-S3 GPIO: GPIO11
 set_property -dict { PACKAGE_PIN M14 IOSTANDARD LVCMOS33 } [get_ports { ld[3] }]
+# LD4_R | Z7-20 Pin: N15 | ESP32-S3 GPIO: GPIO12
 set_property -dict { PACKAGE_PIN N15 IOSTANDARD LVCMOS33 } [get_ports { ld4_r }]
+# LD4_G | Z7-20 Pin: G17 | ESP32-S3 GPIO: GPIO13
 set_property -dict { PACKAGE_PIN G17 IOSTANDARD LVCMOS33 } [get_ports { ld4_g }]
+# LD4_B | Z7-20 Pin: L15 | ESP32-S3 GPIO: GPIO14
 set_property -dict { PACKAGE_PIN L15 IOSTANDARD LVCMOS33 } [get_ports { ld4_b }]
 `;
 

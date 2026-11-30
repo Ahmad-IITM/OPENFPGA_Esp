@@ -1,7 +1,6 @@
 # OpenFPGA-ESP
 
-An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL) platform targeting **ESP32-S3 DevKit** (`esp32-s3-devkitc-1`) and **ESP32-S2 DevKit** (`esp32-s2-devkitm-1`) paired with an interactive **Virtual Z7-20** target board, plus optional JTAG programming for real FPGAs.
-
+OpenFPGA-ESP — Bridging the gap between microcontrollers and FPGAs: a lightweight Rust-powered Vivado-style IDE that runs synthesized RTL on ESP32-S3/S2 hardware-in-the-loop targets with zero-pin ILA/VLA debugging and real FPGA portability.
 > **[Read the Illustrated User Manual (MANUAL.md)](MANUAL.md)** · **[Download PDF (MANUAL.pdf)](MANUAL.pdf)** for step-by-step workflows, Z7-20 ↔ ESP32 pinout tables, Force Constant/Clock stimulus, and ILA debugging guides.
 
 ## Key Features

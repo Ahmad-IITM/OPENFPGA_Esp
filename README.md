@@ -20,22 +20,6 @@ An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL)
 | **NXP FRDM-MCXA156** (`frdm_mcxa156`) | MCXA156VLL | ARM Cortex-M33 @ 96 MHz | 1 MB Flash, 128 KB SRAM | MCU-Link LPUART0 VCOM (`VID 0x1FC9`) / `arm-none-eabi-g++` + `pyocd` / `LinkServer` / `pio` |
 | **Real FPGA (JTAG)** | Zynq-7020 / Artix-7 / etc. | Native FPGA Fabric | Vendor Bitstream | `openFPGALoader` JTAG |
 
-## Z7-20 ↔ FRDM-MCXA156 Pin Mapping Reference
-
-| Z7-20 Port | Package Pin | FRDM-MCXA156 Pin | Direction | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `sysclk` | `H16` | `P3_1` | Clock / Out | Optional clock/tick indicator output |
-| `sw[0..1]` | `M20`, `M19` | `P1_8`, `P1_9` | Input | Arduino D0 / D1 GPIO inputs |
-| `btn[0..1]` | `D19`, `D20` | `P1_7`, `P3_29` | Input | On-board SW2 / SW3 (active-low normalized in HAL) |
-| `btn[2..3]` | `L20`, `L19` | `P1_4`, `P1_5` | Input | GPIO inputs |
-| `ld[0..3]` | `R14`, `P14`, `N16`, `M14` | `P2_0`..`P2_3` | Output | GPIO LED outputs |
-| `ld4_r/g/b` | `N15`, `G17`, `L15` | `P3_12`, `P3_13`, `P3_0` | Output | On-board RGB LED (active-low normalized in HAL) |
-| `ld5_r/g/b` | `M15`, `L14`, `G14` | `P2_4`..`P2_6` | Output | GPIO outputs |
-| `ja[0..3]` | `Y18`, `Y19`, `Y16`, `Y17` | `P2_12`, `P2_13`, `P2_16`, `P2_17` | Output | Pmod JA outputs |
-| `jb[0..1]` | `W14`, `Y14` | `P3_14`, `P3_15` | Output | Pmod JB outputs |
-
-*(SWD `P0_0`/`P0_1` and LPUART0 MCU-Link VCOM `P0_2`/`P0_3` are reserved and excluded.)*
-
 ## Key Features
 
 - **Vivado-Style IDE & Resizable Panes (`ui/`)**: Tauri v2 + React + TypeScript workspace with drag-resizable splitters, **Reset Layout**, Flow Navigator, Sources tree, Vivado-style syntax-highlighted code editor (VHDL, Verilog/SV, XDC) with inline error/warning highlights and clickable `Messages` jump-to-line, RTL Schematic viewer, and detachable Virtual Z7-20 Board window.

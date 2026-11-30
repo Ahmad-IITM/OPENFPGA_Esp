@@ -25,7 +25,7 @@ constexpr gpio_num_t INPUT_GPIOS[6] = {
     GPIO_NUM_7,  // bit 5: BTN3
 };
 
-constexpr gpio_num_t OUTPUT_GPIOS[10] = {
+constexpr gpio_num_t OUTPUT_GPIOS[16] = {
     GPIO_NUM_8,   // bit 0: LD0
     GPIO_NUM_9,   // bit 1: LD1
     GPIO_NUM_10,  // bit 2: LD2
@@ -36,6 +36,12 @@ constexpr gpio_num_t OUTPUT_GPIOS[10] = {
     GPIO_NUM_15,  // bit 7: LD5_R
     GPIO_NUM_16,  // bit 8: LD5_G
     GPIO_NUM_17,  // bit 9: LD5_B
+    GPIO_NUM_21,  // bit 10: PMOD_JA0
+    GPIO_NUM_38,  // bit 11: PMOD_JA1
+    GPIO_NUM_39,  // bit 12: PMOD_JA2 (MTCK -> GPIO via gpio_reset_pin)
+    GPIO_NUM_40,  // bit 13: PMOD_JA3 (MTDO -> GPIO via gpio_reset_pin)
+    GPIO_NUM_41,  // bit 14: PMOD_JB0 (MTDI -> GPIO via gpio_reset_pin)
+    GPIO_NUM_42,  // bit 15: PMOD_JB1 (MTMS -> GPIO via gpio_reset_pin)
 };
 
 struct SharedHilState {
@@ -76,7 +82,7 @@ uint16_t sample_physical_inputs() {
 }
 
 void drive_physical_outputs(uint16_t outputs_mask) {
-    for (uint8_t bit = 0; bit < 10; ++bit) {
+    for (uint8_t bit = 0; bit < 16; ++bit) {
         gpio_set_level(OUTPUT_GPIOS[bit], (outputs_mask >> bit) & 0x1U);
     }
 }

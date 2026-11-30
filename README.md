@@ -40,6 +40,12 @@ npm --prefix ui run build
 npm --prefix ui run tauri build -- --bundles nsis
 ```
 
+## Hardware & GPIO Notes (ESP32-S3)
+
+- **JTAG Pins (`GPIO39–GPIO42` / `ja[2..3]`, `jb[0..1]`):** On ESP32-S3 DevKits, `GPIO39–GPIO42` default to JTAG (`MTCK`, `MTDO`, `MTDI`, `MTMS`). The firmware explicitly calls `gpio_reset_pin()` before `pinMode(..., OUTPUT)` to release them as normal digital outputs—do **not** use external JTAG debugging on `GPIO39–GPIO42` simultaneously.
+- **System Clock (`GPIO18` / `sysclk`):** Since CXXRTL/HIL steps the design clock in software (`Design::step()`), `GPIO18` acts as an optional software clock/tick output indicator rather than a 125 MHz hardware clock input.
+- **Pmod Direction (`ja[0..3]`, `jb[0..1]`):** Currently mapped as **Output** (USB-CDC output bits `10..15`) for driving Pmod LEDs, displays, or logic analyzers; supporting bidirectional Pmods (`Inout`) in the future will require corresponding input bit slots in the USB-CDC packet.
+
 ## Trademark & Educational Disclaimer
 
 OpenFPGA-ESP is an independent, open-source educational project. It is **not** affiliated with, endorsed by, or sponsored by Digilent Inc., Advanced Micro Devices, Inc. (AMD), Xilinx, Inc., or Espressif Systems. All product names, board designations (such as PYNQ-Z1 and XC7Z020), and trademarks mentioned for pin-compatibility reference belong to their respective owners. No proprietary vendor logos, bitstreams, or IP files are included in this repository.

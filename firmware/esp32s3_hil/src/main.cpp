@@ -2,6 +2,7 @@
 // Expects generated `pin_map.h` and `design_cxxrtl.cpp` in `include/`.
 
 #include <Arduino.h>
+#include <driver/gpio.h>
 #include <cstdint>
 #include "pin_map.h"
 #include "design_cxxrtl.cpp"
@@ -54,6 +55,9 @@ void cxxrtl_sim_task(void* /*arg*/) {
     for (size_t i = 0; i < OPENFPGA_BINDING_COUNT; ++i) {
         const auto& b = OPENFPGA_PIN_BINDINGS[i];
         if (b.esp32_gpio == 0) continue;
+        // Release default JTAG IOMUX function on GPIO39-GPIO42 (MTCK/MTDO/MTDI/MTMS)
+        // before configuring as regular digital I/O.
+        gpio_reset_pin(static_cast<gpio_num_t>(b.esp32_gpio));
         pinMode(b.esp32_gpio, b.is_output ? OUTPUT : INPUT_PULLDOWN);
     }
 

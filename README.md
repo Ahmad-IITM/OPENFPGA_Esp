@@ -1,36 +1,102 @@
 # OpenFPGA-ESP
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Target: NXP FRDM-MCXA156](https://img.shields.io/badge/HIL_Target-NXP_FRDM--MCXA156-green.svg)](#hardware-in-the-loop-hil-verification--benchmarks--nxp-frdm-mcxa156)
-[![Target: ESP32-S3 / S2](https://img.shields.io/badge/HIL_Target-ESP32--S3_%7C_S2-orange.svg)](#supported-hardware-targets)
+[![Verified: NXP FRDM-MCXA156](https://img.shields.io/badge/HIL_Verified-NXP_FRDM--MCXA156-green.svg)](#hardware-in-the-loop-verification-nxp-frdm-mcxa156)
+[![Untested on HW: ESP32-S3 / S2](https://img.shields.io/badge/HIL_Untested-ESP32--S3_%7C_S2-yellow.svg)](#supported-hardware-targets)
+![Platform: Windows](https://img.shields.io/badge/Platform-Windows-lightgrey.svg)
 
-An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL) platform **bridging the gap between microcontrollers and FPGAs**. OpenFPGA-ESP pairs a Vivado-style IDE and **Virtual Z7-20** target board with **ESP32-S3**, **ESP32-S2**, and **NXP FRDM-MCXA156** microcontrollers running cycle-accurate **CXXRTL** RTL models—plus optional JTAG programming for real FPGAs.
+**An open-source, offline-first Windows desktop EDA and hardware-in-the-loop (HIL) platform that bridges microcontrollers and FPGAs.**
 
-> **[Read the Illustrated User Manual (MANUAL.md)](MANUAL.md)** · **[Download PDF (MANUAL.pdf)](MANUAL.pdf)** for step-by-step workflows, Z7-20 ↔ ESP32 / FRDM-MCXA156 pinout tables, mixed physical + virtual I/O, Force Constant/Clock stimulus, and 1024-sample HLA/VLA debugging guides.
+OpenFPGA-ESP gives you a Vivado-style IDE and a **Virtual Z7-20** board. Your RTL is compiled to cycle-accurate **CXXRTL** models that run on a real microcontroller (NXP FRDM-MCXA156, verified; ESP32-S3 / ESP32-S2, not yet verified), so you can test HDL against physical buttons, LEDs and pins without an FPGA. Optional JTAG programming is available if you do have one.
 
-## What's New in v1.2.0
+![NXP FRDM-MCXA156 10-cycle pulse HLA capture](docs/hla_10cycle_sw3.png)
+*Hardware logic analyzer (HLA) capture on the FRDM-MCXA156: 1024 samples, 25% pre-trigger, trigger at sample #256. Signals: `sysclk` (`P3_1`), `start` (`D20` / `SW3` `P0_6`), `busy` (`P3_12`), `done` (`P3_13`).*
 
-- **End-to-End NXP FRDM-MCXA156 Bare-Metal HIL & Half-Cycle HLA**: Bare-metal `Reset_Handler` with FPU enable (`CPACR`), VTOR setup, `120 KB` SRAM ECC initialization (`0x20000000`–`0x2001E000`), `MRCC0` clock/reset release for `PORT0..PORT4`, `GPIO0..GPIO4`, and `LPUART0`, half-cycle `sysclk` CXXRTL stepping, and active-low external pull-up sensing on `SW2` (`P1_7`) and `SW3` (`P0_6` / `P3_29`).
-- **Continuous Append-Mode HLA & Waveform Exports (`WaveformIlaView`)**: Persistent timeline append mode across consecutive triggers with **Stop** and **Clear** controls, isolated waveform right-click context menu, high-resolution **Export PNG** (2× scale), and IEEE-1364 **Export VCD** (`openfpga_hla_capture.vcd`).
-- **Virtual Z7-20 Lock / Unlock Override & Strictly XDC-Driven LEDs**: Explicit **Lock / Unlock Override** toggle (`IN:0000` auto-release on close/lock) with all hardcoded switch-to-LED mappings removed so every Virtual Board LED reflects only its active `.xdc` RTL port.
+📖 **Docs:** [Illustrated User Manual](MANUAL.md) · [PDF](MANUAL.pdf). Covers step-by-step workflows, Z7-20 ↔ FRDM-MCXA156 / ESP32 pinout tables, mixed physical + virtual I/O, Force Constant / Clock stimulus, and 1024-sample HLA/VLA debugging.
 
-## What's New in v1.1.0
+## Contents
 
-- **NXP FRDM-MCXA156 (`MCXA156VLL`) Target Support**: ARM Cortex-M33 @ 96 MHz, 1 MB Flash, 120 KB SRAM, automatic **MCU-Link VCOM** detection (`VID 0x1FC9`), commented Z7-20 ↔ FRDM-MCXA156 `.xdc` template (`XdcTemplateKind::FrdmMcxa156`), and CMSIS-DAP / `pyocd` / `LinkServer` / PlatformIO Zephyr flash pipeline.
-- **Per-Bit Mixed Physical + Virtual Input Muxing & Mirrored Outputs**: Uncommented `.xdc` pins read physical GPIOs (`HW_INPUT_MASK`), while commented/unmapped or unlocked inputs read from the Virtual Z7-20 Board (`virtual_override_mask` + `VIRT_REL` / `VIRT_REL_ALL`). Outputs mirror simultaneously across physical GPIOs (`HW_OUTPUT_MASK`), Virtual Board LEDs, and the 1024-sample HLA ring buffer.
-- **Virtual Board Only & 3-Mode Input Locking**: Dedicated **Virtual Board Only** target mode, locked ESP32-only inputs, and per-button **Unlock / Lock HW** overrides in **ESP32 + Mock HIL** mixed mode.
-- **Zero-Pin 1024-Sample In-Processor HLA/VLA**: Probe internal CXXRTL nets and top ports in SRAM (`MAX_ILA_SAMPLES = 1024`) with zero external probe wiring, plus resizable panes and waveform trace context menus.
+- [Highlights](#highlights)
+- [Supported hardware targets](#supported-hardware-targets)
+- [Quick start](#quick-start)
+- [Key features](#key-features)
+- [Architecture](#architecture)
+- [Hardware-in-the-loop verification (NXP FRDM-MCXA156)](#hardware-in-the-loop-verification-nxp-frdm-mcxa156)
+- [Hardware and GPIO notes](#hardware-and-gpio-notes)
+- [Building and installing](#building-and-installing)
+- [Testing](#testing)
+- [What's new](#whats-new)
+- [License and third-party attributions](#license-and-third-party-attributions)
+- [Trademark and educational disclaimer](#trademark-and-educational-disclaimer)
 
-## Supported Hardware Targets
+## Highlights
 
-| Target Board | MCU / Device | Core / Clock | Memory | Transport / Flash |
-| :--- | :--- | :--- | :--- | :--- |
-| **ESP32-S3 DevKit** (`esp32-s3-devkitc-1`) | ESP32-S3 N16R8 | Dual-core LX7 @ 240 MHz | 16 MB Flash, 8 MB PSRAM | USB-CDC / PlatformIO (`pio`) |
-| **ESP32-S2 DevKit** (`esp32-s2-devkitm-1`) | ESP32-S2 | Single-core LX7 @ 240 MHz | 4 MB Flash | USB-CDC / PlatformIO (`pio`) |
-| **NXP FRDM-MCXA156** (`frdm_mcxa156`) | MCXA156VLL | ARM Cortex-M33 @ 96 MHz | 1 MB Flash, 120 KB SRAM | MCU-Link LPUART0 VCOM (`VID 0x1FC9`) / `arm-none-eabi-g++` + `pyocd` / `LinkServer` / `pio` |
-| **Real FPGA (JTAG)** | Zynq-7020 / Artix-7 / etc. | Native FPGA Fabric | Vendor Bitstream | `openFPGALoader` JTAG |
+- **No FPGA required.** Simulate RTL on a ~$20 Cortex-M33 board with real buttons and LEDs.
+- **Mixed physical + virtual I/O**, selected per bit by your `.xdc`: mapped pins use real GPIOs, unmapped pins use the Virtual Z7-20 Board.
+- **Zero-pin logic analyzer.** Capture 1024 samples of internal nets and top-level ports in MCU SRAM, with no probe wiring.
+- **Offline-first.** Bundled or importable toolchains (Yosys, GHDL, PlatformIO), installed in isolated per-user folders.
 
-## Hardware-in-the-Loop (HIL) Verification & Benchmarks — NXP FRDM-MCXA156
+## Supported hardware targets
+
+| Target board | MCU | Core / clock | Memory | Transport / flash | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **NXP FRDM-MCXA156** (`frdm_mcxa156`) | MCXA156VLL | Cortex-M33 @ 96 MHz | 1 MB flash, 120 KB SRAM | MCU-Link LPUART0 VCOM (`VID 0x1FC9`); `arm-none-eabi-g++` + `pyocd` / `LinkServer` / `pio` | ✅ **Verified on hardware** (HIL + 1024-sample HLA) |
+| **ESP32-S3 DevKit** (`esp32-s3-devkitc-1`) | ESP32-S3 N16R8 | Dual-core LX7 @ 240 MHz | 16 MB flash, 8 MB PSRAM | USB-CDC / PlatformIO | ⚠️ Not yet tested on hardware (Rust unit tests only) |
+| **ESP32-S2 DevKit** (`esp32-s2-devkitm-1`) | ESP32-S2 | Single-core LX7 @ 240 MHz | 4 MB flash | USB-CDC / PlatformIO | ⚠️ Not yet tested on hardware (Rust unit tests only) |
+| **Real FPGA (JTAG)** | Zynq-7020, Artix-7, etc. | Native fabric | Vendor bitstream | `openFPGALoader` | Optional external bitstream programming |
+
+## Quick start
+
+1. **Install.** Download the Windows installer from the Releases page, or [build it yourself](#building-and-installing).
+2. **Install toolchains.** In the IDE, open the toolchain installer to get OSS CAD Suite (Yosys / Icarus Verilog), optionally GHDL for VHDL, and PlatformIO. An offline archive import is also supported.
+3. **Create a project** with your Verilog/SystemVerilog/VHDL sources and an `.xdc` file. Start from the commented FRDM-MCXA156 template and uncomment the pins you want on physical GPIOs.
+4. **Simulate** with the built-in virtual board and the waveform viewer (`Run +Duration`, `Restart (t=0)`).
+5. **Connect a board.** Plug in the FRDM-MCXA156. The COM port (MCU-Link VCOM) is detected automatically.
+6. **Flash Target**, then toggle `SW2` / `SW3` or the Virtual Board, and trigger an HLA capture.
+
+See the [User Manual](MANUAL.md) for the full walkthrough.
+
+## Key features
+
+### IDE
+- Tauri v2 + React + TypeScript workspace with drag-resizable panes and **Reset Layout**.
+- Flow Navigator, Sources tree, and syntax-highlighted editor (VHDL, Verilog/SV, XDC) with inline error/warning markers and clickable Messages that jump to the line.
+- RTL schematic viewer and a detachable Virtual Z7-20 Board window.
+
+### Hardware targets and toolchain
+- Automatic Windows PnP/CIM COM port enumeration, MCU model detection and selector.
+- Gated **Flash Target** workflow: `arm-none-eabi-g++` + `pyocd` / `LinkServer` (FRDM-MCXA156), or PlatformIO + CXXRTL firmware (ESP32).
+- Offline/online OSS CAD Suite, standalone GHDL downloader, and an isolated Python + PlatformIO installer at `%LOCALAPPDATA%\OpenFPGA-ESP\toolchains\platformio`.
+
+### XDC pin mapping (`crates/openfpga-xdc`)
+- Single source of truth for the non-multimedia Z7-20 pinout: `sysclk`, `sw[0..1]`, `btn[0..3]`, `ld[0..3]`, `ld4_r/g/b`, `ld5_r/g/b`, Pmod `ja[0..3]`, `jb[0..1]`.
+- Commented-by-default `.xdc` templates for FRDM-MCXA156, ESP32-S3 and ESP32-S2, plus DRC validation.
+- Per-bit input muxing: uncommented pins read physical GPIOs (`HW_INPUT_MASK`); commented, unmapped or unlocked inputs read the Virtual Board (`virtual_override_mask`, `VIRT_REL` / `VIRT_REL_ALL`).
+- Outputs mirror simultaneously to physical GPIOs (`HW_OUTPUT_MASK`), Virtual Board LEDs and the HLA ring buffer. Virtual LEDs reflect only their active `.xdc` port; there are no hardcoded switch-to-LED mappings.
+- Input modes: **Virtual Board Only**, locked hardware-only inputs, and per-button **Unlock / Lock HW** overrides in mixed mode.
+
+### HLA / VLA waveform and stimulus engine (`crates/openfpga-wave`)
+- Strict 1024-sample ceiling (`MAX_ILA_SAMPLES = 1024`), with source badges: `PIN Px_y`, `PIN GPIOx`, `VIRTUAL / FORCED`, `INTERNAL NET`.
+- Continuous **append mode** across triggers, with **Stop** and **Clear**.
+- **Export PNG** (2× scale) and **Export VCD** (IEEE-1364, `openfpga_hla_capture.vcd`).
+- Fill Screen (`Esc` to exit), classic black-and-green rendering, and a dedicated waveform right-click menu.
+- Auto-populated HDL probes, inline Force Constant dropdowns (`0`/`1`, `0`–`F`), HDL output evaluation for forced inputs, and incremental **Run +Duration** / **Restart (t=0)**.
+
+## Architecture
+
+```text
+ui/                  Tauri v2 desktop shell (Rust backend + React / TypeScript / Tailwind)
+crates/              Rust Cargo workspace
+├─ openfpga-xdc      XDC parser, Virtual Z7-20 ↔ target pin map, DRC, physical/virtual arbitration
+├─ openfpga-sta      Yosys elaboration, RTL graph extraction, CXXRTL generation, static timing analysis
+├─ openfpga-hw       Toolchain resolution/flashing, COM + JTAG detection, serial transport, HIL telemetry
+├─ openfpga-wave     VCD parser, ILA trigger ring buffer, forced-stimulus waveform generator
+└─ openfpga-toolchain Offline toolchain archive importer and verification
+firmware/            Bare-metal Cortex-M33 (frdm_mcxa156) and PlatformIO/Arduino (esp32s3, esp32s2) CXXRTL harnesses
+docs/                Images and supporting documentation
+```
+
+## Hardware-in-the-loop verification (NXP FRDM-MCXA156)
 
 ```mermaid
 flowchart LR
@@ -42,95 +108,95 @@ flowchart LR
     SERIAL --> WAVE["HLA Waveform Viewer (Append Timeline, Export PNG/VCD)"]
 ```
 
-### Toolchain, Footprint & Test Suite
+The bare-metal firmware handles `Reset_Handler` with FPU enable (`CPACR`), VTOR setup, 120 KB SRAM ECC initialization (`0x20000000`–`0x2001E000`), `MRCC0` clock/reset release for `PORT0..PORT4`, `GPIO0..GPIO4` and `LPUART0`, half-cycle `sysclk` CXXRTL stepping, and active-low sensing of `SW2` (`P1_7`) and `SW3` (`P0_6` / `P3_29`).
 
-| Verification Item | Measured Result |
+### Toolchain, footprint and tests
+
+| Item | Result |
 | :--- | :--- |
-| **Target Silicon & Memory** | NXP `MCXA156VLL` (`Cortex-M33`, `1 MB` Flash, `120 KB` ECC SRAM @ `0x20000000`–`0x2001E000`) |
-| **Compiler & Flasher** | `arm-none-eabi-g++` (`Arm GNU Toolchain 13.3.Rel1`, `-O2`, hard-float) + `pyocd` (`mcxa156`) |
-| **Serial Link** | MCU-Link `LPUART0` VCOM (`P0_2` RX / `P0_3` TX) @ `115,200` baud (`8N1`, `86.8 µs/byte`) |
-| **Firmware Footprint (`frdm_mcxa156_hil`)** | `39,860 bytes` raw `.bin` (`38,780 B` `.text`, `120 B` `.data`, `12,728 B` `.bss`, `dec = 51,628 B`) |
-| **HLA Ring Buffer Capacity** | `1024 × 32-bit` (`4,096 bytes` in `.bss` SRAM; `25%` pre-trigger `256` / `75%` post-trigger `768`) |
-| **Rust Workspace Tests (`cargo test --workspace --offline`)** | `41 passed, 0 failed, 2 ignored` (optional `OSS_CAD_SUITE_PATH` integration tests) |
-| **Frontend Bundle (`tsc -b && vite build`)** | `0` TypeScript/Vite errors (`1957` modules transformed) |
+| Silicon and memory | NXP `MCXA156VLL`, Cortex-M33, 1 MB flash, 120 KB ECC SRAM |
+| Compiler / flasher | `arm-none-eabi-g++` (Arm GNU Toolchain 13.3.Rel1, `-O2`, hard-float) + `pyocd` (`mcxa156`) |
+| Serial link | MCU-Link `LPUART0` VCOM (`P0_2` RX / `P0_3` TX), 115,200 baud 8N1 (86.8 µs/byte) |
+| Firmware (`frdm_mcxa156_hil`) | 39,860 B `.bin` (38,780 B `.text`, 120 B `.data`, 12,728 B `.bss`; 51,628 B total) |
+| HLA ring buffer | 1024 × 32-bit (4,096 B in `.bss`); 25% pre-trigger (256) / 75% post-trigger (768) |
+| Rust tests (`cargo test --workspace --offline`) | 41 passed, 0 failed, 2 ignored (need `OSS_CAD_SUITE_PATH`) |
+| Frontend (`tsc -b && vite build`) | 0 TypeScript/Vite errors (1957 modules) |
 
-### Cycle-Accurate Timing, Delay & Latency Measurements (`10-Cycle Pulse FSM`)
+<details>
+<summary><strong>Cycle-accurate timing and latency measurements (10-cycle pulse FSM)</strong></summary>
 
-Measured across both **virtual RTL timescale** (`100 MHz` `sysclk`, `T_clk = 10.0 ns`, half-cycle sample step `Δt = 5.0 ns`) and **physical `COM12` UART transport** (`115,200` baud):
+Measured on the virtual RTL timescale (100 MHz nominal `sysclk`, T<sub>clk</sub> = 10.0 ns, half-cycle step Δt = 5.0 ns) and over the physical `COM12` UART link (115,200 baud, 8N1 = 86.8 µs/byte).
 
-| Timing / Delay Metric | Measured Exact Value | Sample / Cycle Coordinates & Hardware Observation |
+| Metric | Measured value | Observation |
 | :--- | :--- | :--- |
-| **HLA Sampling Resolution** | **`0.5` `sysclk` cycles (`5.0 ns` RTL)** | Two samples per clock period (`sysclk = 0` phase, then `sysclk = 1` posedge phase) |
-| **Pre-Trigger History Window** | **`256` samples (`128.0` `sysclk` cycles / `1,280 ns`)** | Samples `0–255`: idle steady state (`start = 0`, `busy = 0`, `done = 1`, `OUT:0002`, `D12` Green) |
-| **Trigger Detection Latency (`start` → Marker `T`)** | **`0` cycles (`0.0 ns` RTL, exact sample)** | Sample `#256`: `start` rising edge (`0 → 1`) captured at exact trigger index `256` (`ILA_DONE:256`) |
-| **FSM Entry Latency (`start` Rise → `busy` Assert)** | **`1` posedge (`0.5`–`1.0` `sysclk` cycle / `5.0`–`10.0 ns`)** | Sample `#256 → #257`: `busy` (`P3_12`) asserts `1` and `done` (`P3_13`) drops `0` on next `sysclk` posedge |
-| **Active Pulse Duration (`busy == 1`)** | **`10.0` exact `sysclk` cycles (`20` samples / `100.0 ns`)** | Samples `#257–#276` (`cycle_cnt` counts `1` through `10` with zero cycle slip) |
-| **FSM Exit / Recovery Latency (`cycle 10` → `done == 1`)** | **`0` extra cycles (`Sample #277` / `1,385 ns`)** | Sample `#277` (10th posedge after entry): `busy` clears `1 → 0` and `done` returns `0 → 1` simultaneously |
-| **Post-Trigger Observation Window** | **`747` samples (`373.5` `sysclk` cycles / `3,735 ns`)** | Samples `#277–#1023` remain idle (`busy = 0`, `done = 1`, `D12` returns solid Green) |
-| **Host → MCU Input Injection Latency (`IN:0002\n`)** | **`~0.78 ms` wire time (`9 bytes` @ `115,200` baud)** | Virtual Board unlock or physical `SW3` (`P0_6`) reflects in `IN` telemetry within `< 1 ms` |
-| **Full `1024`-Sample HLA Dump Latency (`ILA_SAMPLE`)** | **`~89 ms` burst (`1024 × 10 B` @ `115,200` baud)** | Streams all `1024` 32-bit hex words over `LPUART0` FIFO without overrun |
+| HLA sampling resolution | 0.5 `sysclk` cycle (5.0 ns virtual RTL) | Two samples per clock period (`sysclk = 0` phase, then `sysclk = 1` posedge phase) |
+| Pre-trigger history window | 256 samples (128.0 cycles / 1,280 ns) | Samples `0–255` idle (`start = 0`, `busy = 0`, `done = 1`, `OUT:0002`, `D12` green) |
+| Trigger detection latency | 0 cycles (0.0 ns, exact sample) | `start` rising edge (`0 → 1`) captured at sample `#256` (`ILA_DONE:256`) |
+| FSM entry latency (`start` → `busy`) | 0.5–1.0 `sysclk` cycle (1 posedge / 5.0–10.0 ns) | Sample `#256 → #257`: `busy` (`P3_12`) asserts `1` and `done` (`P3_13`) drops `0` on the next posedge |
+| Active pulse duration (`busy == 1`) | 10.0 `sysclk` cycles (20 samples / 100.0 ns) | Samples `#257–#276`, `cycle_cnt` counts `1 → 10` with zero cycle slip |
+| FSM exit / recovery latency | 0 extra cycles (Sample `#277` / 1,385 ns) | At posedge 10 (`#277`), `busy` clears `1 → 0` and `done` returns `0 → 1` simultaneously |
+| Post-trigger idle window | 747 samples (373.5 cycles / 3,735 ns) | Samples `#277–#1023` remain idle (`767` total post-trigger samples minus `20` active samples) |
+| Host → MCU input latency (`IN:0002\n`) | ~0.78 ms wire time (9 bytes @ 115,200 baud) | Virtual Board unlock or physical `SW3` (`P0_6`) updates `IN` telemetry in `< 1 ms` |
+| Full 1024-sample dump (`ILA_SAMPLE`) | ~0.89 s burst (1,024 × 10 bytes @ 115,200 baud) | Streams all 1,024 32-bit hex words over the `LPUART0` hardware FIFO with zero overrun |
 
-### Captured Hardware Logic Analyzer (HLA) Waveform
+</details>
 
-![NXP FRDM-MCXA156 10-Cycle Pulse HLA Capture](docs/hla_10cycle_sw3.png)
-*Cycle-accurate HLA capture (`1024` samples, `25%` pre-trigger at `Sample #256`) on the NXP FRDM-MCXA156 showing `sysclk` (`P3_1`), `start` (`D20` / `SW3` `P0_6`), `busy` (`P3_12`), and `done` (`P3_13`).*
+## Hardware and GPIO notes
 
-## Key Features
+- **FRDM-MCXA156 buttons (verified).** Per NXP UM12121, `SW2` is on `P1_7` (active-low, external pull-up). `SW3` (`ISPMODE_N`) is on `P0_6` (active-low, external pull-up); `P3_29` is also sampled for MCXA153 compatibility. Keep the Virtual Board **Locked** (or closed) when testing physical buttons. **Lock / Unlock Override** releases virtual control with `IN:0000` on close or lock.
+- **ESP32-S3 / ESP32-S2 status.** Firmware scaffolds, XDC mappings and COBS + CRC16 host transport pass the Rust unit tests but have **not been validated on physical boards**. On ESP32-S3 DevKits, `GPIO39–GPIO42` (`ja[2..3]`, `jb[0..1]`) default to JTAG (`MTCK`, `MTDO`, `MTDI`, `MTMS`) and are released with `gpio_reset_pin()` in firmware. Do not attach an external JTAG debugger to them at the same time.
+- **`sysclk`.** CXXRTL steps the design clock in software (`Design::step()`), so the mapped `sysclk` GPIO is an optional tick indicator, not an external MHz clock input.
 
-- **Vivado-Style IDE & Resizable Panes (`ui/`)**: Tauri v2 + React + TypeScript workspace with drag-resizable splitters, **Reset Layout**, Flow Navigator, Sources tree, Vivado-style syntax-highlighted code editor (VHDL, Verilog/SV, XDC) with inline error/warning highlights and clickable `Messages` jump-to-line, RTL Schematic viewer, and detachable Virtual Z7-20 Board window.
-- **Multi-Target ESP32 & MCXA156 HIL Serial Detection**: Automatic Windows PnP/CIM COM port enumeration, MCU model detection & selector, and gated **Flash Target** workflow using `arm-none-eabi-g++` + `pyocd` / `LinkServer` or PlatformIO (`pio`) + CXXRTL simulation firmware.
-- **Built-In Toolchain, GHDL & Isolated Python/PlatformIO Installer**: Offline/online OSS CAD Suite (Yosys / Icarus Verilog), standalone **GHDL** downloader for VHDL elaboration/synthesis/simulation, and an isolated Python + PlatformIO installer (`%LOCALAPPDATA%\OpenFPGA-ESP\toolchains\platformio`).
-- **Z7-20 ↔ Hardware GPIO XDC Mapping (`crates/openfpga-xdc`)**: Single-source-of-truth non-multimedia pinout mapping (`sysclk`, `sw[0..1]`, `btn[0..3]`, `ld[0..3]`, `ld4_r/g/b`, `ld5_r/g/b`, Pmod `ja[0..3]`, `jb[0..1]`) with commented-by-default `.xdc` templates for FRDM-MCXA156, ESP32-S3, and ESP32-S2 plus DRC validation.
-- **Unified HLA / VLA 4-Pane Waveform & Stimulus Engine (`crates/openfpga-wave`)**:
-  - Strict **1024-sample ceiling (`MAX_ILA_SAMPLES = 1024`)**, optional pinless or physical GPIO input resolution, and signal source badges (`PIN Px_y`, `PIN GPIOx`, `VIRTUAL / FORCED`, `INTERNAL NET`).
-  - **Fill Screen** toggle (`Esc` to exit), classic black-and-green waveform rendering, isolated waveform right-click context menu, **Export PNG** (2× scale) & **Export VCD**, auto-populated HDL code probes, inline `0`/`1` & `0`–`F` Force Constant dropdowns, HDL output evaluation for forced inputs, and incremental **`Run +Duration`** / **`Restart (t=0)`** simulation.
+## Building and installing
 
-## Architecture
-
-- **Desktop Shell (`ui/`)**: Tauri v2 (Rust backend + React, TypeScript, Tailwind CSS).
-- **Core Engine (`crates/`)**: Rust Cargo workspace:
-  - `openfpga-xdc`: XDC constraint parser, Virtual Z7-20 ↔ target pin map, DRC validator, and physical/virtual arbitration.
-  - `openfpga-sta`: Yosys elaboration, RTL graph extraction, CXXRTL generation, and Static Timing Analysis.
-  - `openfpga-hw`: Toolchain resolution/flashing, COM port & JTAG detection, serial transport, and HIL telemetry.
-  - `openfpga-wave`: VCD parser, ILA trigger capture ring buffer, and forced stimulus waveform generator.
-  - `openfpga-toolchain`: Offline toolchain archive importer and verification.
-- **Firmware (`firmware/`)**: Bare-metal Cortex-M33 (`frdm_mcxa156`) and PlatformIO / Arduino (`esp32s3`, `esp32s2`) CXXRTL HIL harnesses.
-
-## Building & Installing
-
-### Prerequisites (Development)
+**Prerequisites**
 - Rust toolchain (`cargo`)
-- Node.js & `npm`
-- Optional for bare-metal MCXA156 firmware builds: `arm-none-eabi-g++` + `pyocd`
+- Node.js and `npm`
+- Optional, for bare-metal MCXA156 firmware builds: `arm-none-eabi-g++` and `pyocd`
 
-### Build NSIS Installer (Windows)
-The Windows NSIS installer is configured in `ui/src-tauri/tauri.conf.json` with `"installMode": "both"`, `"allowDowngrades": true` (custom install path + per-user/per-machine), and `nsis/hooks.nsh` (uninstaller checkbox, unchecked by default, to optionally delete downloaded Yosys, GHDL, and PlatformIO toolchains):
+**Build the Windows NSIS installer**
 
 ```powershell
 npm --prefix ui run build
 npm --prefix ui run tauri build -- --bundles nsis
 ```
 
-## Hardware & GPIO Notes
+The installer is configured in `ui/src-tauri/tauri.conf.json` (`"installMode": "both"`, `"allowDowngrades": true`), so it supports a custom install path and per-user or per-machine installs. The uninstaller (`nsis/hooks.nsh`) has an unchecked-by-default option to also delete downloaded Yosys, GHDL and PlatformIO toolchains.
 
-- **NXP FRDM-MCXA156 User Buttons (`SW2` vs. `SW3`):** Per NXP UM12121, `SW2` is wired to `P1_7` (active-low with external pull-up) and `SW3` (`ISPMODE_N`) is wired to `P0_6` (active-low with external pull-up; `P3_29` is also sampled for MCXA153 compatibility). Keep the Virtual Board **Locked** (or closed) when testing physical buttons.
-- **ESP32-S3 JTAG Pins (`GPIO39–GPIO42` / `ja[2..3]`, `jb[0..1]`):** On ESP32-S3 DevKits, `GPIO39–GPIO42` default to JTAG (`MTCK`, `MTDO`, `MTDI`, `MTMS`). The firmware explicitly calls `gpio_reset_pin()` before `pinMode(..., OUTPUT)` to release them as normal digital outputs—do **not** use external JTAG debugging on `GPIO39–GPIO42` simultaneously.
-- **System Clock (`sysclk`):** Since CXXRTL steps the design clock in software (`Design::step()`), the mapped `sysclk` GPIO acts as an optional software clock/tick output indicator rather than an external MHz crystal clock input.
+## Testing
 
-## License & Third-Party Attributions
+```powershell
+cargo test --workspace --offline      # Rust workspace (2 tests need OSS_CAD_SUITE_PATH)
+npm --prefix ui install
+npm --prefix ui run build             # tsc -b && vite build
+```
 
-OpenFPGA-ESP is released under the **[Apache License 2.0](LICENSE)** (or dual-licensed under **MIT / Apache-2.0**—add a `LICENSE` file in the repository root matching your preferred badge).
+## What's new
 
-### Third-Party Open-Source Components & Toolchains
-| Component | License | Role in OpenFPGA-ESP |
+### v1.2.0
+- **End-to-end FRDM-MCXA156 bare-metal HIL and half-cycle HLA (hardware verified):** FPU enable, VTOR setup, SRAM ECC init, MRCC0 clock/reset release, half-cycle `sysclk` stepping, and active-low `SW2` / `SW3` sensing.
+- **Continuous append-mode HLA and waveform exports:** persistent timeline across triggers with Stop/Clear, isolated waveform context menu, PNG (2×) and VCD export.
+- **Virtual Z7-20 Lock / Unlock Override and strictly XDC-driven LEDs:** `IN:0000` auto-release on close/lock; every virtual LED reflects only its `.xdc` port.
+
+### v1.1.0
+- **FRDM-MCXA156 (`MCXA156VLL`) target support:** MCU-Link VCOM auto-detection, `.xdc` template (`XdcTemplateKind::FrdmMcxa156`), and a CMSIS-DAP / `pyocd` / `LinkServer` / PlatformIO Zephyr flash pipeline.
+- **Per-bit mixed physical + virtual input muxing** with mirrored outputs.
+- **Virtual Board Only mode** and 3-mode input locking.
+- **Zero-pin 1024-sample in-processor HLA/VLA** with resizable panes and waveform context menus.
+
+## License and third-party attributions
+
+OpenFPGA-ESP is released under the [Apache License 2.0](LICENSE).
+
+| Component | License | Role |
 | :--- | :--- | :--- |
-| **Yosys & CXXRTL** | ISC / BSD-2-Clause | RTL synthesis, netlist extraction, and cycle-accurate C++ simulation backend |
-| **GHDL** | GPL-2.0-or-later | Optional VHDL elaboration, synthesis, and VCD simulation |
-| **Tauri v2** | Apache-2.0 / MIT | Cross-platform Rust desktop application runtime and native IPC |
-| **React, Vite & Tailwind CSS** | MIT | Frontend IDE, Virtual Z7-20 Board, and HTML5 Canvas waveform renderer |
-| **CMSIS Device Headers (`MCXA156`)** | Apache-2.0 | Arm Cortex-M33 & NXP MCXA156 peripheral register definitions |
-| **pyOCD & openFPGALoader** | Apache-2.0 | CMSIS-DAP MCU flashing and JTAG FPGA bitstream programming |
+| Yosys & CXXRTL | ISC / BSD-2-Clause | RTL synthesis, netlist extraction, cycle-accurate C++ simulation |
+| GHDL | GPL-2.0-or-later | Optional VHDL elaboration, synthesis and VCD simulation (downloaded separately, not bundled) |
+| Tauri v2 | Apache-2.0 / MIT | Desktop runtime and native IPC |
+| React, Vite, Tailwind CSS | MIT | IDE frontend, Virtual Z7-20 Board, canvas waveform renderer |
+| CMSIS device headers (MCXA156) | Apache-2.0 | Cortex-M33 / MCXA156 register definitions |
+| pyOCD & openFPGALoader | Apache-2.0 | CMSIS-DAP flashing and JTAG bitstream programming |
 
-## Trademark & Educational Disclaimer
+## Trademark and educational disclaimer
 
-OpenFPGA-ESP is an independent, open-source educational project. It is **not** affiliated with, endorsed by, or sponsored by Digilent Inc., Advanced Micro Devices, Inc. (AMD), Xilinx, Inc., NXP Semiconductors, or Espressif Systems. All product names, board designations (such as PYNQ-Z1, XC7Z020, and FRDM-MCXA156), and trademarks mentioned for pin-compatibility reference belong to their respective owners. No proprietary vendor logos, bitstreams, or IP files are included in this repository.
+OpenFPGA-ESP is an independent, open-source educational project. It is **not** affiliated with, endorsed by, or sponsored by Digilent Inc., Advanced Micro Devices, Inc. (AMD), Xilinx, Inc., NXP Semiconductors, or Espressif Systems. All product names, board designations (such as PYNQ-Z1, XC7Z020 and FRDM-MCXA156) and trademarks mentioned for pin-compatibility reference belong to their respective owners. No proprietary vendor logos, bitstreams or IP files are included in this repository.

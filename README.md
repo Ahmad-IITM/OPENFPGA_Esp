@@ -59,6 +59,8 @@ flowchart LR
 | **Samples `257–276` (`20` Half-Cycle Samples = `10.0` `sysclk` Cycles)** | Active pulse window (`busy = 1`, `done = 0`) |
 | **Samples `277–1023` (Post-Trigger Completion)** | Return to idle (`busy = 0`, `done = 1`) |
 
+![FRDM-MCXA156 HLA 10-Cycle SW3 Continuous Append Capture](docs/hla_10cycle_sw3.png)
+
 ## Key Features
 
 - **Vivado-Style IDE & Resizable Panes (`ui/`)**: Tauri v2 + React + TypeScript workspace with drag-resizable splitters, **Reset Layout**, Flow Navigator, Sources tree, Vivado-style syntax-highlighted code editor (VHDL, Verilog/SV, XDC) with inline error/warning highlights and clickable `Messages` jump-to-line, RTL Schematic viewer, and detachable Virtual Z7-20 Board window.

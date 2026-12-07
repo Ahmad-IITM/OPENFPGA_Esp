@@ -51,47 +51,50 @@ impl EspModel {
     /// Render a `platformio.ini` tailored to the selected [`EspModel`].
     pub fn render_platformio_ini(self) -> String {
         match self {
-            Self::Esp32S2DevKit => String::from(
-                "[env:esp32s2_devkit]\n\
-                 platform = espressif32\n\
-                 board = esp32-s2-devkitm-1\n\
-                 framework = arduino\n\
-                 build_flags =\n\
-                     -std=gnu++17\n\
-                     -DCXXRTL_INCLUDE_CAPI_IMPL\n\
-                     -DARDUINO_USB_MODE=0\n\
-                     -DARDUINO_USB_CDC_ON_BOOT=1\n\
-                     -Iinclude\n\
-                 monitor_speed = 115200\n",
-            ),
-            Self::FrdmMcxa156 => String::from(
-                "[env:frdm_mcxa156]\n\
-                 platform = zephyr\n\
-                 board = frdm_mcxa156\n\
-                 framework = zephyr\n\
-                 upload_protocol = cmsis-dap\n\
-                 build_flags =\n\
-                     -std=gnu++17\n\
-                     -DCXXRTL_INCLUDE_CAPI_IMPL\n\
-                     -Iinclude\n\
-                 monitor_speed = 115200\n",
-            ),
-            Self::Esp32S3DevKit | Self::Auto => String::from(
-                "[env:esp32s3_n16r8]\n\
-                 platform = espressif32\n\
-                 board = esp32-s3-devkitc-1\n\
-                 framework = arduino\n\
-                 board_build.arduino.memory_type = qio_opi\n\
-                 board_build.flash_size = 16MB\n\
-                 build_flags =\n\
-                     -std=gnu++17\n\
-                     -DCXXRTL_INCLUDE_CAPI_IMPL\n\
-                     -DARDUINO_USB_MODE=1\n\
-                     -DARDUINO_USB_CDC_ON_BOOT=1\n\
-                     -DBOARD_HAS_PSRAM\n\
-                     -Iinclude\n\
-                 monitor_speed = 115200\n",
-            ),
+            Self::Esp32S2DevKit => concat!(
+                "[env:esp32s2_devkit]\n",
+                "platform = espressif32\n",
+                "board = esp32-s2-devkitm-1\n",
+                "framework = arduino\n",
+                "build_flags =\n",
+                "    -std=gnu++17\n",
+                "    -DCXXRTL_INCLUDE_CAPI_IMPL\n",
+                "    -DARDUINO_USB_MODE=0\n",
+                "    -DARDUINO_USB_CDC_ON_BOOT=1\n",
+                "    -Iinclude\n",
+                "monitor_speed = 115200\n",
+            )
+            .to_string(),
+            Self::FrdmMcxa156 => concat!(
+                "[env:frdm_mcxa156]\n",
+                "platform = zephyr\n",
+                "board = frdm_mcxa156\n",
+                "framework = zephyr\n",
+                "upload_protocol = cmsis-dap\n",
+                "build_flags =\n",
+                "    -std=gnu++17\n",
+                "    -DCXXRTL_INCLUDE_CAPI_IMPL\n",
+                "    -Iinclude\n",
+                "monitor_speed = 115200\n",
+            )
+            .to_string(),
+            Self::Esp32S3DevKit | Self::Auto => concat!(
+                "[env:esp32s3_n16r8]\n",
+                "platform = espressif32\n",
+                "board = esp32-s3-devkitc-1\n",
+                "framework = arduino\n",
+                "board_build.arduino.memory_type = qio_opi\n",
+                "board_build.flash_size = 16MB\n",
+                "build_flags =\n",
+                "    -std=gnu++17\n",
+                "    -DCXXRTL_INCLUDE_CAPI_IMPL\n",
+                "    -DARDUINO_USB_MODE=1\n",
+                "    -DARDUINO_USB_CDC_ON_BOOT=1\n",
+                "    -DBOARD_HAS_PSRAM\n",
+                "    -Iinclude\n",
+                "monitor_speed = 115200\n",
+            )
+            .to_string(),
         }
     }
 }
@@ -152,6 +155,13 @@ pub enum FlashError {
 
     #[error("command failed with exit code {exit_code:?}")]
     CommandFailed { exit_code: Option<i32> },
+
+    #[error("command `{tool}` failed (exit code {exit_code:?}): {detail}")]
+    ToolFailed {
+        tool: String,
+        exit_code: Option<i32>,
+        detail: String,
+    },
 }
 
 /// Return the app-managed toolchains root (`%LOCALAPPDATA%\OpenFPGA-ESP\toolchains`).
@@ -709,7 +719,8 @@ pub enum FrdmFlashTool {
     PlatformIo(PathBuf),
 }
 
-/// Detect an available FRDM-MCXA156 build & MCU-Link flasher toolchain.
+/// Detect an available FRDM-MCXA156 build & MCU-Link flasher toolchain
+/// (`arm-none-eabi-g++` + `pyocd` or `LinkServer`, bypassing PlatformIO).
 pub fn detect_frdm_flash_tool() -> Option<FrdmFlashTool> {
     if command_exists("arm-none-eabi-g++") {
         if command_exists("pyocd") {
@@ -719,7 +730,7 @@ pub fn detect_frdm_flash_tool() -> Option<FrdmFlashTool> {
             return Some(FrdmFlashTool::ArmGccAndLinkServer);
         }
     }
-    resolve_pio_executable().map(FrdmFlashTool::PlatformIo)
+    None
 }
 
 /// Build and flash an NXP FRDM-MCXA156 firmware directory over MCU-Link (CMSIS-DAP),
@@ -727,155 +738,244 @@ pub fn detect_frdm_flash_tool() -> Option<FrdmFlashTool> {
 pub fn run_frdm_mcxa156_flash<F>(
     firmware_dir: &Path,
     build_artifacts_dir: &Path,
+    on_log: F,
+) -> Result<(), FlashError>
+where
+    F: FnMut(String),
+{
+    run_frdm_mcxa156_flash_with_paths(firmware_dir, build_artifacts_dir, None, None, None, on_log)
+}
+
+/// Build and flash an NXP FRDM-MCXA156 firmware directory over MCU-Link (CMSIS-DAP)
+/// using optional pre-resolved `arm-none-eabi-g++`, `pyocd`, and CXXRTL runtime include paths.
+pub fn run_frdm_mcxa156_flash_with_paths<F>(
+    firmware_dir: &Path,
+    build_artifacts_dir: &Path,
+    arm_gpp_override: Option<&Path>,
+    pyocd_override: Option<&Path>,
+    cxxrtl_include_dir: Option<&Path>,
     mut on_log: F,
 ) -> Result<(), FlashError>
 where
     F: FnMut(String),
 {
-    let tool = detect_frdm_flash_tool().ok_or_else(|| FlashError::FrdmToolchainMissing {
-        build_dir: build_artifacts_dir.display().to_string(),
-    })?;
+    let arm_gpp_exe: PathBuf = if let Some(p) = arm_gpp_override.filter(|p| p.is_file()) {
+        p.to_path_buf()
+    } else if command_exists("arm-none-eabi-g++") {
+        PathBuf::from("arm-none-eabi-g++")
+    } else {
+        return Err(FlashError::FrdmToolchainMissing {
+            build_dir: build_artifacts_dir.display().to_string(),
+        });
+    };
 
-    match tool {
-        FrdmFlashTool::PlatformIo(pio_path) => {
-            let is_isolated = is_app_managed_path(&pio_path);
-            let args = ["run", "-e", "frdm_mcxa156", "-t", "upload"];
-            on_log(format!(
-                "Running `{} {}` in {}",
-                pio_path.display(),
-                args.join(" "),
-                firmware_dir.display()
-            ));
-            let mut cmd = Command::new(&pio_path);
-            cmd.current_dir(firmware_dir)
-                .args(args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            apply_isolated_python_env(&mut cmd, is_isolated);
-            let mut child = cmd.spawn().map_err(|source| FlashError::SpawnFailed {
-                tool: pio_path.display().to_string(),
-                source,
-            })?;
-            if let Some(stdout) = child.stdout.take() {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    on_log(line);
-                }
-            }
-            if let Some(stderr) = child.stderr.take() {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    on_log(line);
-                }
-            }
-            let status = child.wait().map_err(|source| FlashError::SpawnFailed {
-                tool: pio_path.display().to_string(),
-                source,
-            })?;
-            if !status.success() {
-                return Err(FlashError::CommandFailed {
-                    exit_code: status.code(),
-                });
-            }
-            Ok(())
+    let (flash_exe, is_pyocd): (PathBuf, bool) = if let Some(p) = pyocd_override.filter(|p| p.is_file()) {
+        (p.to_path_buf(), true)
+    } else if command_exists("pyocd") {
+        (PathBuf::from("pyocd"), true)
+    } else if command_exists("LinkServer") {
+        (PathBuf::from("LinkServer"), false)
+    } else {
+        return Err(FlashError::FrdmToolchainMissing {
+            build_dir: build_artifacts_dir.display().to_string(),
+        });
+    };
+
+    let clean_abs = |p: &Path| -> PathBuf {
+        let abs = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let s = abs.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            abs
         }
-        FrdmFlashTool::ArmGccAndPyOcd | FrdmFlashTool::ArmGccAndLinkServer => {
-            let elf_path = build_artifacts_dir.join("frdm_mcxa156_hil.elf");
-            let src_main = firmware_dir.join("src").join("main.cpp");
-            let inc_dir = firmware_dir.join("include");
-            let gcc_args = [
-                "-mcpu=cortex-m33",
-                "-mthumb",
-                "-std=c++17",
-                "-O2",
-                "-DCXXRTL_INCLUDE_CAPI_IMPL",
-                "-DFRDM_MCXA156_TARGET=1",
-                &format!("-I{}", inc_dir.display()),
-                src_main.to_str().unwrap_or("src/main.cpp"),
-                "-o",
-                elf_path.to_str().unwrap_or("frdm_mcxa156_hil.elf"),
-            ];
-            on_log(format!("Running `arm-none-eabi-g++ {}`", gcc_args.join(" ")));
-            let mut gcc = Command::new("arm-none-eabi-g++");
-            gcc.current_dir(firmware_dir)
-                .args(gcc_args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            let mut gcc_child = gcc.spawn().map_err(|source| FlashError::SpawnFailed {
-                tool: "arm-none-eabi-g++".to_string(),
-                source,
-            })?;
-            if let Some(stdout) = gcc_child.stdout.take() {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    on_log(line);
-                }
-            }
-            if let Some(stderr) = gcc_child.stderr.take() {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    on_log(line);
-                }
-            }
-            let gcc_status = gcc_child.wait().map_err(|source| FlashError::SpawnFailed {
-                tool: "arm-none-eabi-g++".to_string(),
-                source,
-            })?;
-            if !gcc_status.success() {
-                return Err(FlashError::CommandFailed {
-                    exit_code: gcc_status.code(),
-                });
-            }
+    };
+    let abs_fw_dir = clean_abs(firmware_dir);
+    let abs_build_dir = clean_abs(build_artifacts_dir);
 
-            let (flash_exe, flash_args): (&str, Vec<&str>) = match tool {
-                FrdmFlashTool::ArmGccAndPyOcd => (
-                    "pyocd",
-                    vec![
-                        "flash",
-                        "-t",
-                        "mcxa156",
-                        elf_path.to_str().unwrap_or("frdm_mcxa156_hil.elf"),
-                    ],
-                ),
-                FrdmFlashTool::ArmGccAndLinkServer => (
-                    "LinkServer",
-                    vec![
-                        "flash",
-                        "MCXA156:FRDM-MCXA156",
-                        "load",
-                        elf_path.to_str().unwrap_or("frdm_mcxa156_hil.elf"),
-                    ],
-                ),
-                _ => unreachable!(),
-            };
-            on_log(format!("Running `{flash_exe} {}`", flash_args.join(" ")));
-            let mut flash_cmd = Command::new(flash_exe);
-            flash_cmd
-                .args(&flash_args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            let mut flash_child = flash_cmd.spawn().map_err(|source| FlashError::SpawnFailed {
-                tool: flash_exe.to_string(),
-                source,
-            })?;
-            if let Some(stdout) = flash_child.stdout.take() {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    on_log(line);
-                }
-            }
-            if let Some(stderr) = flash_child.stderr.take() {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    on_log(line);
-                }
-            }
-            let flash_status = flash_child.wait().map_err(|source| FlashError::SpawnFailed {
-                tool: flash_exe.to_string(),
-                source,
-            })?;
-            if !flash_status.success() {
-                return Err(FlashError::CommandFailed {
-                    exit_code: flash_status.code(),
-                });
-            }
-            Ok(())
+    let elf_path = abs_build_dir.join("frdm_mcxa156_hil.elf");
+    let src_main = abs_fw_dir.join("src").join("main.cpp");
+    let inc_dir = abs_fw_dir.join("include");
+    let ld_script = abs_fw_dir.join("mcxa156.ld");
+
+    let cxxrtl_cpp = inc_dir.join("design_cxxrtl.cpp");
+    let pin_map_h = inc_dir.join("pin_map.h");
+    if !cxxrtl_cpp.is_file() || !pin_map_h.is_file() {
+        return Err(FlashError::ToolFailed {
+            tool: "frdm-codegen".to_string(),
+            exit_code: None,
+            detail: "Missing generated design_cxxrtl.cpp or pin_map.h in firmware include/".to_string(),
+        });
+    }
+    if let Ok(pin_map_txt) = fs::read_to_string(&pin_map_h) {
+        if pin_map_txt.contains("#define OPENFPGA_BINDING_COUNT 0") {
+            return Err(FlashError::ToolFailed {
+                tool: "frdm-xdc".to_string(),
+                exit_code: None,
+                detail: "OPENFPGA_BINDING_COUNT is 0 — uncomment at least one pin in your .xdc before flashing.".to_string(),
+            });
         }
     }
+
+    let mut gcc_args: Vec<String> = vec![
+        "-mcpu=cortex-m33".to_string(),
+        "-mthumb".to_string(),
+        "-mfpu=fpv5-sp-d16".to_string(),
+        "-mfloat-abi=hard".to_string(),
+        "-std=c++17".to_string(),
+        "-O2".to_string(),
+        "-ffunction-sections".to_string(),
+        "-fdata-sections".to_string(),
+        "--specs=nano.specs".to_string(),
+        "--specs=nosys.specs".to_string(),
+        "-Wl,--gc-sections".to_string(),
+        "-DCXXRTL_INCLUDE_CAPI_IMPL".to_string(),
+        "-DFRDM_MCXA156_TARGET=1".to_string(),
+        format!("-I{}", inc_dir.display()),
+    ];
+    if let Some(cxx_inc) = cxxrtl_include_dir.filter(|p| p.is_dir()) {
+        gcc_args.push(format!("-I{}", cxx_inc.display()));
+    }
+    if ld_script.is_file() {
+        gcc_args.push(format!("-T{}", ld_script.display()));
+    }
+    gcc_args.push(src_main.to_string_lossy().into_owned());
+    gcc_args.push("-o".to_string());
+    gcc_args.push(elf_path.to_string_lossy().into_owned());
+
+    on_log(format!(
+        "Running `\"{}\" {}`",
+        arm_gpp_exe.display(),
+        gcc_args.join(" ")
+    ));
+    let mut gcc = Command::new(&arm_gpp_exe);
+    gcc.current_dir(&abs_fw_dir)
+        .args(&gcc_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut gcc_child = gcc.spawn().map_err(|source| FlashError::SpawnFailed {
+        tool: arm_gpp_exe.display().to_string(),
+        source,
+    })?;
+    let mut err_tail: Vec<String> = Vec::new();
+    if let Some(stdout) = gcc_child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            on_log(line);
+        }
+    }
+    if let Some(stderr) = gcc_child.stderr.take() {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            on_log(line.clone());
+            if err_tail.len() < 8 {
+                err_tail.push(line);
+            }
+        }
+    }
+    let gcc_status = gcc_child.wait().map_err(|source| FlashError::SpawnFailed {
+        tool: arm_gpp_exe.display().to_string(),
+        source,
+    })?;
+    if !gcc_status.success() {
+        return Err(FlashError::ToolFailed {
+            tool: "arm-none-eabi-g++".to_string(),
+            exit_code: gcc_status.code(),
+            detail: if err_tail.is_empty() {
+                "see Log tab for compiler output".to_string()
+            } else {
+                err_tail.join(" | ")
+            },
+        });
+    }
+
+    let flash_args: Vec<&str> = if is_pyocd {
+        vec![
+            "flash",
+            "-t",
+            "mcxa156",
+            "--erase",
+            "sector",
+            elf_path.to_str().unwrap_or("frdm_mcxa156_hil.elf"),
+        ]
+    } else {
+        vec![
+            "flash",
+            "MCXA156:FRDM-MCXA156",
+            "load",
+            elf_path.to_str().unwrap_or("frdm_mcxa156_hil.elf"),
+        ]
+    };
+    on_log(format!(
+        "Running `\"{}\" {}`",
+        flash_exe.display(),
+        flash_args.join(" ")
+    ));
+    let mut flash_cmd = Command::new(&flash_exe);
+    flash_cmd
+        .args(&flash_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut flash_child = flash_cmd.spawn().map_err(|source| FlashError::SpawnFailed {
+        tool: flash_exe.display().to_string(),
+        source,
+    })?;
+    if let Some(stdout) = flash_child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            on_log(line);
+        }
+    }
+    if let Some(stderr) = flash_child.stderr.take() {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            on_log(line);
+        }
+    }
+    let flash_status = flash_child.wait().map_err(|source| FlashError::SpawnFailed {
+        tool: flash_exe.display().to_string(),
+        source,
+    })?;
+    if !flash_status.success() {
+        return Err(FlashError::CommandFailed {
+            exit_code: flash_status.code(),
+        });
+    }
+
+    if is_pyocd {
+        let reset_args = ["reset", "-t", "mcxa156"];
+        on_log(format!(
+            "Running `\"{}\" {}`",
+            flash_exe.display(),
+            reset_args.join(" ")
+        ));
+        let mut reset_cmd = Command::new(&flash_exe);
+        reset_cmd
+            .args(reset_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut reset_child = reset_cmd.spawn().map_err(|source| FlashError::SpawnFailed {
+            tool: flash_exe.display().to_string(),
+            source,
+        })?;
+        if let Some(stdout) = reset_child.stdout.take() {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                on_log(line);
+            }
+        }
+        if let Some(stderr) = reset_child.stderr.take() {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                on_log(line);
+            }
+        }
+        let reset_status = reset_child.wait().map_err(|source| FlashError::SpawnFailed {
+            tool: flash_exe.display().to_string(),
+            source,
+        })?;
+        if !reset_status.success() {
+            return Err(FlashError::CommandFailed {
+                exit_code: reset_status.code(),
+            });
+        }
+        on_log("[FLASH VERIFIED] MCXA156 running".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -904,10 +1004,16 @@ mod tests {
         let s2_ini = EspModel::Esp32S2DevKit.render_platformio_ini();
         assert!(s2_ini.contains("board = esp32-s2-devkitm-1"));
         assert!(!s2_ini.contains("BOARD_HAS_PSRAM"));
+        assert!(s2_ini.contains("build_flags =\n    -std=gnu++17\n"));
+        assert!(s2_ini.contains("\n    -DCXXRTL_INCLUDE_CAPI_IMPL\n"));
+        assert!(s2_ini.contains("\n    -Iinclude\n"));
 
         let s3_ini = EspModel::Esp32S3DevKit.render_platformio_ini();
         assert!(s3_ini.contains("board = esp32-s3-devkitc-1"));
         assert!(s3_ini.contains("BOARD_HAS_PSRAM"));
+        assert!(s3_ini.contains("build_flags =\n    -std=gnu++17\n"));
+        assert!(s3_ini.contains("\n    -DCXXRTL_INCLUDE_CAPI_IMPL\n"));
+        assert!(s3_ini.contains("\n    -Iinclude\n"));
 
         let frdm_ini = EspModel::FrdmMcxa156.render_platformio_ini();
         assert!(frdm_ini.contains("board = frdm_mcxa156"));

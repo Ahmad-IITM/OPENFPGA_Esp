@@ -68,6 +68,9 @@ pub enum ToolchainError {
 
     #[error("could not find a Windows x64 .zip asset in the latest GHDL GitHub release")]
     GhdlReleaseAssetNotFound,
+
+    #[error("{0}")]
+    CommandFailed(String),
 }
 
 #[derive(Debug, Deserialize)]

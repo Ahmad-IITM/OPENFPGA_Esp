@@ -18,6 +18,7 @@ import {
   Settings,
   Zap,
 } from "lucide-react";
+import type { EspModelId } from "../types";
 
 export type FlowAction =
   | "new-project"
@@ -49,6 +50,7 @@ interface FlowNavigatorProps {
   flashBusy: boolean;
   esp32Detected: boolean;
   selectedPort: string;
+  espModel?: EspModelId;
   onAction: (action: FlowAction) => void;
 }
 
@@ -74,6 +76,7 @@ export function FlowNavigator({
   flashBusy,
   esp32Detected,
   selectedPort,
+  espModel = "esp32-s3-devkitc-1",
   onAction,
 }: FlowNavigatorProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -150,7 +153,17 @@ export function FlowNavigator({
         },
         {
           action: "flash",
-          label: flashBusy ? "Flashing ESP32-S3..." : "Program ESP32-S3",
+          label: flashBusy
+            ? espModel === "frdm_mcxa156"
+              ? "Flashing FRDM-MCXA156..."
+              : espModel === "esp32-s2-devkitm-1"
+                ? "Flashing ESP32-S2..."
+                : "Flashing ESP32-S3..."
+            : espModel === "frdm_mcxa156"
+              ? "Program NXP FRDM-MCXA156"
+              : espModel === "esp32-s2-devkitm-1"
+                ? "Program ESP32-S2"
+                : "Program ESP32-S3",
           icon: Zap,
           busy: flashBusy,
           disabled: flashDisabled,

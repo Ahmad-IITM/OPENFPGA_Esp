@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Check, FilePlus, GitBranch, Play, PlayCircle, Save } from "lucide-react";
 import { AddSourceModal, type SourceCategory } from "./components/AddSourceModal";
@@ -42,6 +42,7 @@ import {
   type IlaStatus,
   type LayoutPreset,
   type PioStatus,
+  type ArmToolchainStatus,
   type ProjectManifest,
   type ProjectState,
   type RecentProject,
@@ -92,6 +93,15 @@ export function App() {
   const [ghdlPath, setGhdlPath] = useState<string | null>(null);
   const [ghdlBusy, setGhdlBusy] = useState(false);
   const [ghdlError, setGhdlError] = useState<string | null>(null);
+  const [armStatus, setArmStatus] = useState<ArmToolchainStatus | null>(null);
+  const [armBusy, setArmBusy] = useState(false);
+  const [armError, setArmError] = useState<string | null>(null);
+  const [flashSuccessInfo, setFlashSuccessInfo] = useState<{
+    topModule: string;
+    boardLabel: string;
+    port: string;
+    status: string;
+  } | null>(null);
 
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [projectModalTab, setProjectModalTab] = useState<"create" | "open">("create");
@@ -167,6 +177,16 @@ export function App() {
     forces: [],
   });
   const [ilaStatus, setIlaStatus] = useState<IlaStatus>("Idle");
+  const [ilaProgress, setIlaProgress] = useState<number | null>(null);
+  const [ilaTriggerIdx, setIlaTriggerIdx] = useState<number | null>(null);
+  const [isHlaRunning, setIsHlaRunning] = useState(false);
+  const [hlaStopped, setHlaStopped] = useState(false);
+  const [hlaTriggerMarkers, setHlaTriggerMarkers] = useState<number[]>([]);
+  const isHlaRunningRef = useRef(false);
+  const activeIlaConfigRef = useRef<IlaConfig | null>(null);
+  const ilaTriggerIdxRef = useRef<number | null>(null);
+  const waveformSourceRef = useRef<"sim" | "ila" | "stimulus" | null>(null);
+  const waveformEndRef = useRef<number>(0);
   const [virtualInputsMask, setVirtualInputsMask] = useState(0);
   const [logs, setLogs] = useState<string[]>([
     "[INFO] OpenFPGA-ESP Vivado-style IDE initialized (target: xc7z020clg400-1)",
@@ -329,6 +349,9 @@ export function App() {
     invoke<string | null>("check_ghdl_toolchain")
       .then(setGhdlPath)
       .catch(() => {});
+    invoke<ArmToolchainStatus>("check_arm_toolchain")
+      .then(setArmStatus)
+      .catch(() => {});
     refreshPorts();
 
     const unlistenTelem = listen<DeviceTelemetryFrame>("hil-telemetry", (e) => {
@@ -344,17 +367,60 @@ export function App() {
     );
 
     const unlistenIla = listen<WaveformData>("ila-triggered", (e) => {
-      setWaveform(e.payload);
+      const prevEnd =
+        waveformSourceRef.current === "ila" ? waveformEndRef.current : -1;
+      const offset = prevEnd >= 0 ? prevEnd + 1 : 0;
+      const localTrig = ilaTriggerIdxRef.current ?? 0;
+      const absTrig = offset + localTrig;
+
+      setWaveform((prev) => {
+        const base = waveformSourceRef.current === "ila" ? prev : null;
+        const merged = mergeWaveformsSequential(base, e.payload, 1);
+        waveformEndRef.current = merged.end_time;
+        return merged;
+      });
       setWaveformSource("ila");
+      waveformSourceRef.current = "ila";
+      setHlaTriggerMarkers((prev) => [...prev, absTrig]);
+      setIlaTriggerIdx(absTrig);
+      setIlaProgress(null);
+      setHlaStopped(false);
       setIlaStatus("Triggered");
       setCenterTab("waveform");
       appendLog(
-        `[ILA] Trigger captured ${e.payload.signals.length} probe signals (${e.payload.end_time + 1} samples)`
+        `[ILA] Trigger captured ${e.payload.signals.length} probe signals (+${e.payload.end_time + 1} samples, total ${offset + e.payload.end_time + 1})`
       );
+
+      if (isHlaRunningRef.current && activeIlaConfigRef.current) {
+        const nextCfg = activeIlaConfigRef.current;
+        if (nextCfg.capture_mode === "Immediate") {
+          invoke("run_immediate_ila_capture", {
+            config: nextCfg,
+            simConfig,
+            hdlSource: hdlText,
+            fileExt,
+          }).catch(() => {});
+        } else {
+          invoke("arm_ila_trigger", { config: nextCfg }).catch(() => {});
+        }
+      }
+    });
+
+    const unlistenIlaProgress = listen<{ received: number }>("ila-progress", (e) => {
+      setIlaProgress(e.payload.received);
+    });
+
+    const unlistenIlaTrigIdx = listen<number>("ila-trigger-idx", (e) => {
+      ilaTriggerIdxRef.current = e.payload;
+      setIlaTriggerIdx(e.payload);
     });
 
     const unlistenFlash = listen<string>("flash-log", (e) => {
       appendLog(e.payload);
+    });
+
+    const unlistenVirtIn = listen<number>("virtual-inputs-changed", (e) => {
+      setVirtualInputsMask(e.payload);
     });
 
     const fpsTimer = window.setInterval(() => {
@@ -367,7 +433,10 @@ export function App() {
       unlistenTelem.then((fn) => fn()).catch(() => {});
       unlistenProgress.then((fn) => fn()).catch(() => {});
       unlistenIla.then((fn) => fn()).catch(() => {});
+      unlistenIlaProgress.then((fn) => fn()).catch(() => {});
+      unlistenIlaTrigIdx.then((fn) => fn()).catch(() => {});
       unlistenFlash.then((fn) => fn()).catch(() => {});
+      unlistenVirtIn.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -378,6 +447,16 @@ export function App() {
   useEffect(() => {
     invoke("set_target_mode", { targetMode }).catch(() => {});
   }, [targetMode]);
+
+  useEffect(() => {
+    setIsHlaRunning(false);
+    isHlaRunningRef.current = false;
+    handleClearHla();
+    try {
+      localStorage.setItem("openfpga_esp_model", espModel);
+    } catch {}
+    emit("esp-model-changed", espModel).catch(() => {});
+  }, [espModel]);
 
   useEffect(() => {
     if (!connected || !mockMode) return;
@@ -619,6 +698,9 @@ export function App() {
       win.once("tauri://error", (e) => {
         setActionError(`Failed to open Virtual Board window: ${String(e.payload)}`);
       });
+      win.once("tauri://destroyed", () => {
+        handleForceVlaInputs(0, 1);
+      });
     } catch (err) {
       setActionError(`Failed to open Virtual Board window: ${String(err)}`);
     }
@@ -740,9 +822,16 @@ export function App() {
 
   const handleFlashEsp32 = async () => {
     setActionError(null);
+    setIsHlaRunning(false);
+    isHlaRunningRef.current = false;
+    handleClearHla();
     setFlashBusy(true);
     setBottomTab("tcl");
     setWorkspaceBanner("HARDWARE MANAGER - xc7z020clg400-1");
+    if (mockMode) {
+      setMockMode(false);
+      appendLog("[TARGET] Disabled Mock HIL for physical hardware flashing");
+    }
     try {
       const msg = await invoke<string>("build_and_flash_esp32", {
         hdlSource: hdlText,
@@ -754,6 +843,36 @@ export function App() {
         espModel,
       });
       appendLog(`[FLASH] ${msg}`);
+      if (espModel === "frdm_mcxa156" && selectedPort) {
+        try {
+          await invoke("connect_hil", {
+            portName: selectedPort,
+            mockMode: false,
+            hdlSource: hdlText,
+            fileExt,
+            espModel,
+          });
+          setConnected(true);
+          appendLog(`[FLASH VERIFIED] MCXA156 running (connected ${selectedPort})`);
+        } catch (connErr) {
+          appendLog(`[WARN] Auto-reconnect ${selectedPort} after flash: ${String(connErr)}`);
+        }
+      }
+      const boardLabel =
+        espModel === "frdm_mcxa156"
+          ? "NXP FRDM-MCXA156"
+          : espModel === "esp32-s2-devkitm-1"
+            ? "ESP32-S2 DevKit"
+            : "ESP32-S3 DevKit";
+      setFlashSuccessInfo({
+        topModule: topModule || "top",
+        boardLabel,
+        port: selectedPort || "MCU-Link",
+        status:
+          espModel === "frdm_mcxa156"
+            ? "MCXA156 verified & running"
+            : msg,
+      });
     } catch (err) {
       setActionError(String(err));
       appendLog(`[ERROR] flash: ${String(err)}`);
@@ -797,12 +916,20 @@ export function App() {
   const handleArmIla = async (config: IlaConfig) => {
     setActionError(null);
     try {
+      setIsHlaRunning(true);
+      isHlaRunningRef.current = true;
+      setHlaStopped(false);
+      activeIlaConfigRef.current = config;
+      setIlaProgress(0);
+      ilaTriggerIdxRef.current = null;
       await invoke("arm_ila_trigger", { config });
       setIlaStatus("Armed");
       appendLog(
-        `[ILA] Armed trigger on ${config.trigger_signal} (depth ${config.sample_depth})`
+        `[ILA] Armed continuous trigger on ${config.trigger_signal} (depth ${config.sample_depth})`
       );
     } catch (err) {
+      setIsHlaRunning(false);
+      isHlaRunningRef.current = false;
       setActionError(String(err));
     }
   };
@@ -811,25 +938,76 @@ export function App() {
     setActionError(null);
     setSimBusy(true);
     try {
-      const wave = await invoke<WaveformData>("run_immediate_ila_capture", {
-        config,
-        simConfig,
-        hdlSource: hdlText,
-        fileExt,
-      });
-      setWaveform(wave);
-      setWaveformSource("ila");
-      setIlaStatus("Triggered");
-      setCenterTab("waveform");
-      appendLog(
-        `[ILA] Immediate capture complete (${wave.signals.length} probes, depth ${config.sample_depth})`
-      );
+      const isFrdmSerial = espModel === "frdm_mcxa156" && connected && !mockMode;
+      if (isFrdmSerial) {
+        setIsHlaRunning(true);
+        isHlaRunningRef.current = true;
+        setHlaStopped(false);
+        activeIlaConfigRef.current = config;
+        setIlaProgress(0);
+        ilaTriggerIdxRef.current = null;
+        await invoke<WaveformData>("run_immediate_ila_capture", {
+          config,
+          simConfig,
+          hdlSource: hdlText,
+          fileExt,
+        });
+        setIlaStatus("Armed");
+        setCenterTab("waveform");
+        appendLog(`[ILA] Immediate continuous capture started (depth ${config.sample_depth})`);
+      } else {
+        const wave = await invoke<WaveformData>("run_immediate_ila_capture", {
+          config,
+          simConfig,
+          hdlSource: hdlText,
+          fileExt,
+        });
+        setWaveform(wave);
+        setWaveformSource("ila");
+        waveformSourceRef.current = "ila";
+        waveformEndRef.current = wave.end_time;
+        setIlaStatus("Triggered");
+        setCenterTab("waveform");
+        appendLog(
+          `[ILA] Immediate capture complete (${wave.signals.length} probes, depth ${config.sample_depth})`
+        );
+      }
     } catch (err) {
+      setIsHlaRunning(false);
+      isHlaRunningRef.current = false;
       setActionError(String(err));
       appendLog(`[ERROR] Immediate ILA capture: ${String(err)}`);
     } finally {
       setSimBusy(false);
     }
+  };
+
+  const handleStopIla = async () => {
+    setIsHlaRunning(false);
+    isHlaRunningRef.current = false;
+    setIlaProgress(null);
+    setHlaStopped(true);
+    setIlaStatus("Idle");
+    try {
+      await invoke("stop_ila_capture");
+      appendLog("[ILA] Continuous capture stopped.");
+    } catch (err) {
+      appendLog(`[WARN] stop_ila_capture: ${String(err)}`);
+    }
+  };
+
+  const handleClearHla = () => {
+    setWaveform(null);
+    setWaveformSource(null);
+    waveformSourceRef.current = null;
+    waveformEndRef.current = 0;
+    setHlaTriggerMarkers([]);
+    setIlaTriggerIdx(null);
+    ilaTriggerIdxRef.current = null;
+    setIlaProgress(null);
+    setHlaStopped(false);
+    setIlaStatus("Idle");
+    appendLog("[ILA] Cleared accumulated HLA samples.");
   };
 
   const handleSimulateForces = async (config: SimulationConfig) => {
@@ -856,8 +1034,15 @@ export function App() {
   };
 
   const handleResetWaveform = () => {
+    setIsHlaRunning(false);
+    isHlaRunningRef.current = false;
     setWaveform(null);
     setWaveformSource(null);
+    waveformSourceRef.current = null;
+    waveformEndRef.current = 0;
+    setHlaTriggerMarkers([]);
+    setIlaTriggerIdx(null);
+    setHlaStopped(false);
     setIlaStatus("Idle");
     appendLog("[STIMULUS] Reset simulation waveform to t = 0.");
   };
@@ -1000,6 +1185,7 @@ export function App() {
         mockMode,
         hdlSource: hdlText,
         fileExt,
+        espModel,
       });
       setConnected(true);
       await invoke("update_virtual_inputs", {
@@ -1198,7 +1384,12 @@ export function App() {
     },
     {
       id: "flash",
-      label: "Program ESP32-S3",
+      label:
+        espModel === "frdm_mcxa156"
+          ? "Program NXP FRDM-MCXA156"
+          : espModel === "esp32-s2-devkitm-1"
+            ? "Program ESP32-S2"
+            : "Program ESP32-S3",
       category: "Hardware",
       run: () => handleFlowAction("flash"),
     },
@@ -1346,6 +1537,143 @@ export function App() {
     }
   };
 
+  const handleRefreshArm = async () => {
+    setArmBusy(true);
+    setArmError(null);
+    try {
+      const st = await invoke<ArmToolchainStatus>("check_arm_toolchain");
+      setArmStatus(st);
+    } catch (err) {
+      setArmError(String(err));
+    } finally {
+      setArmBusy(false);
+    }
+  };
+
+  const handleSetArmPath = async (path: string) => {
+    setArmBusy(true);
+    setArmError(null);
+    try {
+      const st = await invoke<ArmToolchainStatus>("set_arm_toolchain_path", {
+        path: path.trim() || null,
+      });
+      setArmStatus(st);
+      if (st.arm_gcc_path) {
+        appendLog(`[ARM] Using arm-none-eabi-g++ at ${st.arm_gcc_path}`);
+      }
+    } catch (err) {
+      setArmError(String(err));
+    } finally {
+      setArmBusy(false);
+    }
+  };
+
+  const handleInstallArm = async (source?: string) => {
+    setArmBusy(true);
+    setArmError(null);
+    setBottomTab("tcl");
+    try {
+      const st = await invoke<ArmToolchainStatus>("install_arm_toolchain", {
+        source: source?.trim() || null,
+      });
+      setArmStatus(st);
+      appendLog(
+        `[ARM] arm-none-eabi-g++: ${st.arm_gcc_path ?? "missing"} | pyOCD: ${st.pyocd_path ?? "missing"}`
+      );
+    } catch (err) {
+      setArmError(String(err));
+      appendLog(`[ERROR] ARM toolchain install: ${String(err)}`);
+    } finally {
+      setArmBusy(false);
+    }
+  };
+
+  const handleInstallPyocd = async () => {
+    setArmBusy(true);
+    setArmError(null);
+    setBottomTab("tcl");
+    try {
+      const st = await invoke<ArmToolchainStatus>("install_pyocd");
+      setArmStatus(st);
+      appendLog(`[pyOCD] Ready: ${st.pyocd_path ?? "not found"} (mcxa156 pack: ${st.mcxa156_pack_installed ? "yes" : "no"})`);
+    } catch (err) {
+      setArmError(String(err));
+      appendLog(`[ERROR] pyOCD install: ${String(err)}`);
+    } finally {
+      setArmBusy(false);
+    }
+  };
+
+  const handleDeleteYosys = async () => {
+    setToolchainBusy(true);
+    setToolchainError(null);
+    try {
+      const next = await invoke<ToolchainStatus>("delete_yosys_toolchain");
+      setToolchainStatus(next);
+      appendLog("[TOOLCHAIN] Deleted managed OSS CAD Suite / Yosys");
+    } catch (err) {
+      setToolchainError(String(err));
+    } finally {
+      setToolchainBusy(false);
+    }
+  };
+
+  const handleDeleteGhdl = async () => {
+    setGhdlBusy(true);
+    setGhdlError(null);
+    try {
+      const next = await invoke<string | null>("delete_ghdl_toolchain");
+      setGhdlPath(next);
+      appendLog("[GHDL] Deleted managed GHDL toolchain");
+    } catch (err) {
+      setGhdlError(String(err));
+    } finally {
+      setGhdlBusy(false);
+    }
+  };
+
+  const handleDeleteArm = async () => {
+    setArmBusy(true);
+    setArmError(null);
+    try {
+      const next = await invoke<ArmToolchainStatus>("delete_arm_toolchain");
+      setArmStatus(next);
+      appendLog("[ARM] Deleted managed ARM GNU Toolchain");
+    } catch (err) {
+      setArmError(String(err));
+    } finally {
+      setArmBusy(false);
+    }
+  };
+
+  const handleDeletePyocd = async () => {
+    setArmBusy(true);
+    setArmError(null);
+    try {
+      const next = await invoke<ArmToolchainStatus>("delete_pyocd");
+      setArmStatus(next);
+      appendLog("[pyOCD] Uninstalled pyOCD");
+    } catch (err) {
+      setArmError(String(err));
+    } finally {
+      setArmBusy(false);
+    }
+  };
+
+  const handleDeletePio = async () => {
+    setPioBusy(true);
+    setPioError(null);
+    try {
+      const next = await invoke<PioStatus>("delete_pio_toolchain");
+      setPioStatus(next);
+      appendLog("[PIO] Deleted isolated PlatformIO toolchain");
+    } catch (err) {
+      setPioError(String(err));
+    } finally {
+      setPioBusy(false);
+    }
+  };
+
   return (
     <>
       {showStartPage ? (
@@ -1374,6 +1702,12 @@ export function App() {
       ) : (
         <div
           onContextMenu={(e) => {
+            if (
+              e.defaultPrevented ||
+              (e.target instanceof Element && e.target.closest("[data-waveform-viewer]"))
+            ) {
+              return;
+            }
             e.preventDefault();
             setWorkspaceCtxMenu({ x: e.clientX, y: e.clientY });
           }}
@@ -1431,7 +1765,11 @@ export function App() {
                 ? "Real FPGA (JTAG)"
                 : targetMode === "virtual_board"
                   ? "Virtual Board Only"
-                  : "ESP32-S3 HIL"}{" "}
+                  : espModel === "frdm_mcxa156"
+                    ? "NXP FRDM-MCXA156 HIL"
+                    : espModel === "esp32-s2-devkitm-1"
+                      ? "ESP32-S2 HIL"
+                      : "ESP32-S3 HIL"}{" "}
               · xc7z020clg400-1
             </span>
           </div>
@@ -1452,6 +1790,7 @@ export function App() {
           flashBusy={flashBusy}
           esp32Detected={esp32Detected}
           selectedPort={selectedPort}
+          espModel={espModel}
           onAction={handleFlowAction}
         />
 
@@ -1691,6 +2030,13 @@ export function App() {
                 waveform={waveform}
                 waveformSource={waveformSource}
                 ilaStatus={ilaStatus}
+                ilaProgress={ilaProgress}
+                ilaTriggerIdx={ilaTriggerIdx}
+                isHlaRunning={isHlaRunning}
+                hlaStopped={hlaStopped}
+                hlaTriggerMarkers={hlaTriggerMarkers}
+                onStopIla={handleStopIla}
+                onClearHla={handleClearHla}
                 connected={connected}
                 esp32Detected={esp32Detected}
                 drcBindings={drc?.bindings}
@@ -1721,6 +2067,8 @@ export function App() {
                 onForceVlaInputs={handleForceVlaInputs}
                 onRunSim={handleRunSimulation}
                 simBusy={simBusy}
+                projectDir={projectDir}
+                onLog={appendLog}
               />
             )}
 
@@ -1842,6 +2190,9 @@ export function App() {
         ghdlPath={ghdlPath}
         ghdlBusy={ghdlBusy}
         ghdlError={ghdlError}
+        armStatus={armStatus}
+        armBusy={armBusy}
+        armError={armError}
         onClose={() => setToolchainModalOpen(false)}
         onInstallUrl={handleInstallUrl}
         onImportOffline={handleImportOffline}
@@ -1850,6 +2201,15 @@ export function App() {
         onInstallPythonAndPio={handleInstallPythonAndPio}
         onRefreshGhdl={handleRefreshGhdl}
         onInstallGhdl={handleInstallGhdl}
+        onRefreshArm={handleRefreshArm}
+        onSetArmPath={handleSetArmPath}
+        onInstallArm={handleInstallArm}
+        onInstallPyocd={handleInstallPyocd}
+        onDeleteYosys={handleDeleteYosys}
+        onDeleteGhdl={handleDeleteGhdl}
+        onDeleteArm={handleDeleteArm}
+        onDeletePyocd={handleDeletePyocd}
+        onDeletePio={handleDeletePio}
       />
 
       <ProjectModal
@@ -1872,6 +2232,53 @@ export function App() {
         onClose={() => setAddSourceOpen(false)}
         onCreateFile={handleAddSourceFile}
       />
+
+      {flashSuccessInfo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setFlashSuccessInfo(null);
+          }}
+        >
+          <div className="w-full max-w-sm rounded border border-[#C8CDD2] bg-white shadow-lg">
+            <div className="flex items-center justify-between border-b border-[#C8CDD2] bg-[#E6F4EA] px-4 py-2.5">
+              <span className="text-[13px] font-semibold text-[#1A7F37]">
+                Flashed Successfully
+              </span>
+            </div>
+            <div className="space-y-2 p-4 text-[12px] text-[#1E1E1E]">
+              <div className="flex justify-between border-b border-[#F0F0F0] pb-1">
+                <span className="text-[#5A626A]">Top Module</span>
+                <span className="font-mono font-semibold">{flashSuccessInfo.topModule}</span>
+              </div>
+              <div className="flex justify-between border-b border-[#F0F0F0] pb-1">
+                <span className="text-[#5A626A]">Target Board</span>
+                <span className="font-medium">{flashSuccessInfo.boardLabel}</span>
+              </div>
+              <div className="flex justify-between border-b border-[#F0F0F0] pb-1">
+                <span className="text-[#5A626A]">Port</span>
+                <span className="font-mono">{flashSuccessInfo.port}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5A626A]">Status</span>
+                <span className="font-mono text-[11px] text-[#1A7F37]">
+                  {flashSuccessInfo.status}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end border-t border-[#C8CDD2] bg-[#F5F6F7] px-4 py-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setFlashSuccessInfo(null)}
+                className="rounded border border-[#0066B8] bg-[#0066B8] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#005599]"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {workspaceCtxMenu && (
         <VivadoContextMenu

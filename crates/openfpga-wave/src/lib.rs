@@ -98,16 +98,16 @@ b1010 "
             status_flags: 0,
         };
 
-        // Pre-trigger idle frames (ld[0] == 0)
-        assert!(!ila.push_sample(&mk(1, 0b0000)));
-        assert!(!ila.push_sample(&mk(2, 0b0010)));
-        assert!(!ila.push_sample(&mk(3, 0b0100)));
+        // Pre-trigger idle frames (ld[0] == 0 on canonical output bit 3 = ld[3:0] << 3)
+        assert!(!ila.push_sample(&mk(1, 0b0000 << 3)));
+        assert!(!ila.push_sample(&mk(2, 0b0010 << 3)));
+        assert!(!ila.push_sample(&mk(3, 0b0100 << 3)));
 
         // Rising edge on ld[0] (0 -> 1) triggers capture (2 pre + 1 trigger = 3 samples)
-        assert!(!ila.push_sample(&mk(4, 0b0101)));
-        assert!(!ila.push_sample(&mk(5, 0b0111)));
+        assert!(!ila.push_sample(&mk(4, 0b0101 << 3)));
+        assert!(!ila.push_sample(&mk(5, 0b0111 << 3)));
         // 5th sample completes sample_depth = 5
-        assert!(ila.push_sample(&mk(6, 0b1001)));
+        assert!(ila.push_sample(&mk(6, 0b1001 << 3)));
         assert_eq!(ila.status(), IlaStatus::Triggered);
 
         let wf = ila.take_waveform().expect("waveform should be captured");
@@ -242,10 +242,10 @@ b1010 "
                 status_flags: 1,
             }));
         }
-        // Frame 5 triggers rising edge on ld[0]
+        // Frame 5 triggers rising edge on ld[0] (canonical output bit 3 = 0x0008)
         assert!(!buf.push_sample(&DeviceTelemetryFrame {
             seq: 5,
-            outputs_mask: 1,
+            outputs_mask: 1 << 3,
             physical_inputs_mask: 0,
             sim_cycles: 5,
             status_flags: 1,
@@ -254,7 +254,7 @@ b1010 "
         // Frame 6 (still post-trigger)
         assert!(!buf.push_sample(&DeviceTelemetryFrame {
             seq: 6,
-            outputs_mask: 1,
+            outputs_mask: 1 << 3,
             physical_inputs_mask: 0,
             sim_cycles: 6,
             status_flags: 1,

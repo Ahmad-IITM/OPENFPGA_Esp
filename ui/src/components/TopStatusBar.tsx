@@ -244,7 +244,7 @@ export function TopStatusBar({
             title="Active Hardware Target Mode"
             className="shrink-0 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
           >
-            <option value="esp32_hil">ESP32 HIL</option>
+            <option value="esp32_hil">MCU HIL</option>
             <option value="virtual_board">Virtual Board Only</option>
             <option value="real_fpga">Real FPGA (JTAG)</option>
           </select>

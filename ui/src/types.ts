@@ -294,6 +294,18 @@ export interface PioStatus {
   detected_pythons: string[];
 }
 
+export interface ArmToolchainStatus {
+  arm_gcc_installed: boolean;
+  arm_gcc_path: string | null;
+  arm_objcopy_path: string | null;
+  arm_gcc_version: string | null;
+  pyocd_installed: boolean;
+  pyocd_path: string | null;
+  pyocd_version: string | null;
+  mcxa156_pack_installed: boolean;
+  custom_arm_bin_dir: string | null;
+}
+
 export type EspModelId = "esp32-s3-devkitc-1" | "esp32-s2-devkitm-1" | "frdm_mcxa156";
 export type EspModelHint = "Esp32S3DevKit" | "Esp32S2DevKit" | "FrdmMcxa156" | "Auto";
 

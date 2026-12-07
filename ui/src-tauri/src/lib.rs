@@ -8,11 +8,12 @@ use project::{
     save_project_file_on_disk, set_top_module_on_disk, ProjectManifest, ProjectState,
 };
 use serial_ports::{scan_serial_ports_windows, DetectedSerialPort};
+use openfpga_hw::transport::AsciiHilEvent;
 use openfpga_hw::{
     apply_input_arbitration, check_pio_toolchain as hw_check_pio, detect_jtag_devices,
     install_pio_toolchain as hw_install_pio, install_pio_with_python_exe,
     install_python_from_installer, isolated_pio_core_dir, list_esp32_s3_ports,
-    program_fpga_bitstream, run_esp32_flash, run_frdm_mcxa156_flash, ClockControl,
+    program_fpga_bitstream, run_esp32_flash, run_frdm_mcxa156_flash_with_paths, ClockControl,
     DeviceTelemetryFrame, EspModel,
     EspPortInfo, FpgaDetectResult, HilSession, HostInputFrame, PioStatus,
 };
@@ -21,9 +22,13 @@ use openfpga_sta::{
     select_module, RtlGraph, StaReport, YosysConfig, YosysRunner,
 };
 use openfpga_toolchain::{
-    check_oss_cad_suite, default_managed_root, download_and_install_ghdl,
-    download_and_install_oss_cad_suite, download_binary_file, import_offline_archive,
-    resolve_ghdl_path, resolve_yosys_path, ToolchainStatus,
+    check_arm_toolchain as tc_check_arm, check_oss_cad_suite, default_managed_root,
+    delete_arm_toolchain as tc_delete_arm, delete_ghdl_toolchain as tc_delete_ghdl,
+    delete_pyocd as tc_delete_pyocd, delete_yosys_toolchain as tc_delete_yosys,
+    download_and_install_ghdl, download_and_install_oss_cad_suite, download_binary_file,
+    import_offline_archive, install_arm_toolchain as tc_install_arm,
+    install_pyocd_only as tc_install_pyocd, resolve_ghdl_path, resolve_yosys_path,
+    ArmToolchainStatus, ToolchainStatus,
 };
 use openfpga_wave::{
     evaluate_hdl_outputs_for_forces, generate_forced_stimulus_vcd, run_testbench_with_tools,
@@ -43,6 +48,7 @@ pub struct AppState {
     pub active_file_ext: String,
     pub target_mode: String,
     pub mock_mode: bool,
+    pub custom_arm_bin_dir: Option<String>,
     pub virtual_override_mask: u16,
     pub hil_session: Option<HilSession>,
     pub telemetry_task: Option<tauri::async_runtime::JoinHandle<()>>,
@@ -168,6 +174,136 @@ async fn install_ghdl_from_url(window: Window, url: String) -> Result<String, St
 }
 
 #[tauri::command]
+fn check_arm_toolchain(state: State<'_, SharedState>) -> Result<ArmToolchainStatus, String> {
+    let custom = state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .custom_arm_bin_dir
+        .clone();
+    Ok(tc_check_arm(&default_managed_root(), custom.as_deref()))
+}
+
+#[tauri::command]
+fn set_arm_toolchain_path(
+    state: State<'_, SharedState>,
+    path: Option<String>,
+) -> Result<ArmToolchainStatus, String> {
+    let clean = path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    guard.custom_arm_bin_dir = clean.clone();
+    Ok(tc_check_arm(&default_managed_root(), clean.as_deref()))
+}
+
+#[tauri::command]
+async fn install_arm_toolchain(
+    window: Window,
+    state: State<'_, SharedState>,
+    source: Option<String>,
+) -> Result<ArmToolchainStatus, String> {
+    let root = default_managed_root();
+    let w_prog = window.clone();
+    let w_log = window.clone();
+    let status = tc_install_arm(
+        &root,
+        source.as_deref(),
+        move |progress| {
+            let _ = w_prog.emit("toolchain-progress", &progress);
+        },
+        move |line| {
+            let _ = w_log.emit("flash-log", &line);
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(ref gpp) = status.arm_gcc_path {
+        if let Some(bin_dir) = std::path::Path::new(gpp).parent() {
+            if let Ok(mut guard) = state.lock() {
+                guard.custom_arm_bin_dir = Some(bin_dir.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn install_pyocd(
+    window: Window,
+    state: State<'_, SharedState>,
+) -> Result<ArmToolchainStatus, String> {
+    let root = default_managed_root();
+    let w_prog = window.clone();
+    let w_log = window.clone();
+    let custom = state
+        .lock()
+        .ok()
+        .and_then(|g| g.custom_arm_bin_dir.clone());
+    let _ = tc_install_pyocd(
+        &root,
+        move |progress| {
+            let _ = w_prog.emit("toolchain-progress", &progress);
+        },
+        move |line| {
+            let _ = w_log.emit("flash-log", &line);
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(tc_check_arm(&root, custom.as_deref()))
+}
+
+#[tauri::command]
+fn delete_yosys_toolchain() -> Result<ToolchainStatus, String> {
+    let root = default_managed_root();
+    tc_delete_yosys(&root).map_err(|e| e.to_string())?;
+    Ok(get_toolchain_status())
+}
+
+#[tauri::command]
+fn delete_ghdl_toolchain() -> Result<Option<String>, String> {
+    let root = default_managed_root();
+    tc_delete_ghdl(&root).map_err(|e| e.to_string())?;
+    Ok(check_ghdl_toolchain())
+}
+
+#[tauri::command]
+fn delete_arm_toolchain(state: State<'_, SharedState>) -> Result<ArmToolchainStatus, String> {
+    let root = default_managed_root();
+    tc_delete_arm(&root).map_err(|e| e.to_string())?;
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    guard.custom_arm_bin_dir = None;
+    Ok(tc_check_arm(&root, None))
+}
+
+#[tauri::command]
+fn delete_pyocd(
+    window: Window,
+    state: State<'_, SharedState>,
+) -> Result<ArmToolchainStatus, String> {
+    let root = default_managed_root();
+    let custom = state
+        .lock()
+        .ok()
+        .and_then(|g| g.custom_arm_bin_dir.clone());
+    tc_delete_pyocd(&root, |line| {
+        let _ = window.emit("flash-log", &line);
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(tc_check_arm(&root, custom.as_deref()))
+}
+
+#[tauri::command]
+fn delete_pio_toolchain() -> Result<PioStatus, String> {
+    let dir = isolated_pio_core_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(hw_check_pio())
+}
+
+#[tauri::command]
 fn get_active_drc(state: State<'_, SharedState>) -> Result<Option<DrcReport>, String> {
     let guard = state.lock().map_err(|e| e.to_string())?;
     Ok(guard.active_drc.clone())
@@ -242,7 +378,7 @@ fn run_synthesis_and_sta(
     std::fs::write(&hdl_path, &hdl_source).map_err(|e| e.to_string())?;
 
     let runner = YosysRunner::new(YosysConfig {
-        yosys_path: Some(yosys_path),
+        yosys_path: Some(yosys_path.clone()),
         ghdl_path: resolve_ghdl_path(&default_managed_root()),
         extra_args: Vec::new(),
     });
@@ -371,6 +507,80 @@ fn release_virtual_override(
     Ok(next)
 }
 
+fn frdm_ila_arm_command(
+    drc: Option<&openfpga_xdc::DrcReport>,
+    config: &IlaConfig,
+    immediate: bool,
+) -> String {
+    let mode = if immediate || config.capture_mode == openfpga_wave::IlaCaptureMode::Immediate {
+        "IMMEDIATE"
+    } else {
+        "TRIGGER"
+    };
+    let probe_bit = drc
+        .and_then(|d| {
+            d.bindings
+                .iter()
+                .position(|b| b.port_name == config.trigger_signal)
+        })
+        .unwrap_or(0);
+    let op = match config.condition {
+        openfpga_wave::IlaTriggerCondition::FallingEdge => "FALLING",
+        openfpga_wave::IlaTriggerCondition::Equals(0) => "EQ0",
+        openfpga_wave::IlaTriggerCondition::Equals(_) => "EQ1",
+        _ => "RISING",
+    };
+    let depth = config.clamped_depth();
+    let pre = config.clamped_trigger_index();
+    format!("ILA_ARM:{mode}:{probe_bit}:{op}:{depth}:{pre}\n")
+}
+
+fn build_frdm_waveform_data(
+    samples: &[u32],
+    drc: Option<&openfpga_xdc::DrcReport>,
+    config: Option<&IlaConfig>,
+) -> WaveformData {
+    let mut signals = Vec::new();
+    if let Some(drc_rep) = drc {
+        for (bit_idx, binding) in drc_rep.bindings.iter().enumerate().take(32) {
+            let mut transitions = Vec::new();
+            let mut prev: Option<char> = None;
+            for (t, &word) in samples.iter().enumerate() {
+                let ch = if ((word >> bit_idx) & 1) != 0 { '1' } else { '0' };
+                if prev != Some(ch) {
+                    transitions.push((t as u64, ch.to_string()));
+                    prev = Some(ch);
+                }
+            }
+            if transitions.is_empty() {
+                transitions.push((0, "0".to_string()));
+            }
+            signals.push(openfpga_wave::WaveSignal {
+                id: format!("hw_{bit_idx}"),
+                name: binding.port_name.clone(),
+                width: 1,
+                radix: openfpga_wave::WaveRadix::Bin,
+                transitions,
+            });
+        }
+    } else if let Some(cfg) = config {
+        for (idx, name) in cfg.probe_signals.iter().enumerate() {
+            signals.push(openfpga_wave::WaveSignal {
+                id: format!("hw_{idx}"),
+                name: name.clone(),
+                width: 1,
+                radix: openfpga_wave::WaveRadix::Bin,
+                transitions: vec![(0, "0".to_string())],
+            });
+        }
+    }
+    WaveformData {
+        timescale: "1ns".to_string(),
+        end_time: samples.len().saturating_sub(1) as u64,
+        signals,
+    }
+}
+
 #[tauri::command]
 fn connect_hil(
     app: AppHandle,
@@ -379,6 +589,7 @@ fn connect_hil(
     mock_mode: bool,
     hdl_source: Option<String>,
     file_ext: Option<String>,
+    esp_model: Option<String>,
 ) -> Result<(), String> {
     disconnect_internal(&state)?;
 
@@ -396,41 +607,147 @@ fn connect_hil(
     };
     let _ = app.emit("hil-mode-changed", mock_mode);
 
-    let session = if mock_mode {
-        HilSession::start(MockHilDeviceStream::new(mock_ctx))
+    let model = EspModel::from_id(esp_model.as_deref());
+    let (session, task) = if mock_mode {
+        let session = HilSession::start(MockHilDeviceStream::new(mock_ctx));
+        let mut rx = session.subscribe_telemetry();
+        let shared_for_task = Arc::clone(&state);
+        let app_clone = app.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let maybe_frame = *rx.borrow_and_update();
+                if let Some(frame) = maybe_frame {
+                    let triggered_wf = {
+                        if let Ok(mut guard) = shared_for_task.lock() {
+                            if guard.ila_buffer.push_sample(&frame) {
+                                guard.ila_buffer.take_waveform()
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(wf) = triggered_wf {
+                        let _ = app_clone.emit("ila-triggered", &wf);
+                    }
+                    if app_clone.emit("hil-telemetry", &frame).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        (session, task)
+    } else if model.is_frdm_mcxa156() {
+        let port = port_name
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Select a COM port or enable Mock HIL mode.".to_string())?;
+        let (session, mut ascii_rx) =
+            HilSession::connect_serial_ascii(&port, 115_200).map_err(|e| e.to_string())?;
+        let shared_for_task = Arc::clone(&state);
+        let app_clone = app.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            let mut seq: u16 = 0;
+            let mut sim_cycles: u64 = 0;
+            let mut last_out_mask: u16 = 0;
+            let mut last_phys_mask: u16 = 0;
+            let mut frdm_samples: Vec<u32> = Vec::with_capacity(openfpga_wave::MAX_ILA_SAMPLES);
+            while let Some(ev) = ascii_rx.recv().await {
+                match ev {
+                    AsciiHilEvent::OutMask(mask) => {
+                        last_out_mask = mask;
+                        seq = seq.wrapping_add(1);
+                        sim_cycles = sim_cycles.wrapping_add(1);
+                        let frame = openfpga_hw::DeviceTelemetryFrame {
+                            seq,
+                            outputs_mask: last_out_mask,
+                            physical_inputs_mask: last_phys_mask,
+                            sim_cycles,
+                            status_flags: 1,
+                        };
+                        if app_clone.emit("hil-telemetry", &frame).is_err() {
+                            break;
+                        }
+                    }
+                    AsciiHilEvent::InPhysMask(phys) => {
+                        last_phys_mask = phys;
+                        seq = seq.wrapping_add(1);
+                        let frame = openfpga_hw::DeviceTelemetryFrame {
+                            seq,
+                            outputs_mask: last_out_mask,
+                            physical_inputs_mask: last_phys_mask,
+                            sim_cycles,
+                            status_flags: 1,
+                        };
+                        if app_clone.emit("hil-telemetry", &frame).is_err() {
+                            break;
+                        }
+                    }
+                    AsciiHilEvent::IlaSample { idx, probe_word } => {
+                        if idx == 0 {
+                            frdm_samples.clear();
+                        }
+                        if frdm_samples.len() < openfpga_wave::MAX_ILA_SAMPLES {
+                            frdm_samples.push(probe_word);
+                        }
+                        let _ = app_clone.emit(
+                            "ila-progress",
+                            serde_json::json!({ "received": frdm_samples.len() }),
+                        );
+                    }
+                    AsciiHilEvent::IlaDone { trigger_idx } => {
+                        let wf = {
+                            if let Ok(guard) = shared_for_task.lock() {
+                                build_frdm_waveform_data(
+                                    &frdm_samples,
+                                    guard.active_drc.as_ref(),
+                                    None,
+                                )
+                            } else {
+                                build_frdm_waveform_data(&frdm_samples, None, None)
+                            }
+                        };
+                        let _ = app_clone.emit("ila-trigger-idx", trigger_idx);
+                        let _ = app_clone.emit("ila-triggered", &wf);
+                    }
+                }
+            }
+        });
+        (session, task)
     } else {
         let port = port_name
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| "Select a COM port or enable Mock HIL mode.".to_string())?;
-        HilSession::connect_serial(&port, 115_200).map_err(|e| e.to_string())?
-    };
-
-    let mut rx = session.subscribe_telemetry();
-    let shared_for_task = Arc::clone(&state);
-    let task = tauri::async_runtime::spawn(async move {
-        while rx.changed().await.is_ok() {
-            let maybe_frame = *rx.borrow_and_update();
-            if let Some(frame) = maybe_frame {
-                let triggered_wf = {
-                    if let Ok(mut guard) = shared_for_task.lock() {
-                        if guard.ila_buffer.push_sample(&frame) {
-                            guard.ila_buffer.take_waveform()
+        let session = HilSession::connect_serial(&port, 115_200).map_err(|e| e.to_string())?;
+        let mut rx = session.subscribe_telemetry();
+        let shared_for_task = Arc::clone(&state);
+        let app_clone = app.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let maybe_frame = *rx.borrow_and_update();
+                if let Some(frame) = maybe_frame {
+                    let triggered_wf = {
+                        if let Ok(mut guard) = shared_for_task.lock() {
+                            if guard.ila_buffer.push_sample(&frame) {
+                                guard.ila_buffer.take_waveform()
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
-                    } else {
-                        None
+                    };
+                    if let Some(wf) = triggered_wf {
+                        let _ = app_clone.emit("ila-triggered", &wf);
                     }
-                };
-                if let Some(wf) = triggered_wf {
-                    let _ = app.emit("ila-triggered", &wf);
-                }
-                if app.emit("hil-telemetry", &frame).is_err() {
-                    break;
+                    if app_clone.emit("hil-telemetry", &frame).is_err() {
+                        break;
+                    }
                 }
             }
-        }
-    });
+        });
+        (session, task)
+    };
 
     let mut guard = state.lock().map_err(|e| e.to_string())?;
     guard.hil_session = Some(session);
@@ -456,22 +773,21 @@ fn disconnect_internal(state: &State<'_, SharedState>) -> Result<(), String> {
 
 #[tauri::command]
 fn update_virtual_inputs(
+    app: AppHandle,
     state: State<'_, SharedState>,
     virtual_inputs_mask: u16,
     clock_control: u8,
     target_hz: u32,
 ) -> Result<(), String> {
     let mut guard = state.lock().map_err(|e| e.to_string())?;
-    let arbitrated_mask = if guard.target_mode == "virtual_board" {
+    let arbitrated_mask = if guard.target_mode == "virtual_board"
+        || guard.mock_mode
+        || guard
+            .hil_session
+            .as_ref()
+            .is_some_and(|s| s.is_ascii_mode())
+    {
         virtual_inputs_mask
-    } else if guard.mock_mode {
-        match &guard.active_drc {
-            Some(drc) => {
-                let non_locked = apply_input_arbitration(drc, virtual_inputs_mask);
-                non_locked | (virtual_inputs_mask & guard.virtual_override_mask)
-            }
-            None => virtual_inputs_mask,
-        }
     } else {
         match &guard.active_drc {
             Some(drc) => apply_input_arbitration(drc, virtual_inputs_mask),
@@ -490,6 +806,7 @@ fn update_virtual_inputs(
             target_hz,
         });
     }
+    let _ = app.emit("virtual-inputs-changed", arbitrated_mask);
     Ok(())
 }
 
@@ -511,7 +828,7 @@ fn generate_rtl_schematic(
     std::fs::write(&hdl_path, &hdl_source).map_err(|e| e.to_string())?;
 
     let runner = YosysRunner::new(YosysConfig {
-        yosys_path: Some(yosys_path),
+        yosys_path: Some(yosys_path.clone()),
         ghdl_path: resolve_ghdl_path(&default_managed_root()),
         extra_args: Vec::new(),
     });
@@ -559,7 +876,25 @@ fn run_hdl_testbench(
 #[tauri::command]
 fn arm_ila_trigger(state: State<'_, SharedState>, config: IlaConfig) -> Result<(), String> {
     let mut guard = state.lock().map_err(|e| e.to_string())?;
+    if let Some(session) = &guard.hil_session {
+        if session.is_ascii_mode() {
+            let cmd = frdm_ila_arm_command(guard.active_drc.as_ref(), &config, false);
+            session.send_ascii_command(cmd);
+        }
+    }
     guard.ila_buffer.arm(config);
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_ila_capture(state: State<'_, SharedState>) -> Result<(), String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    if let Some(session) = &guard.hil_session {
+        if session.is_ascii_mode() {
+            session.send_ascii_command("ILA_STOP\n".to_string());
+        }
+    }
+    let _ = guard.ila_buffer.take_waveform();
     Ok(())
 }
 
@@ -607,6 +942,12 @@ fn run_immediate_ila_capture(
     }
 
     let mut guard = state.lock().map_err(|e| e.to_string())?;
+    if let Some(session) = &guard.hil_session {
+        if session.is_ascii_mode() {
+            let cmd = frdm_ila_arm_command(guard.active_drc.as_ref(), &config, true);
+            session.send_ascii_command(cmd);
+        }
+    }
     if let Some(existing) = guard.ila_buffer.take_waveform() {
         return Ok(existing);
     }
@@ -647,6 +988,84 @@ fn run_immediate_ila_capture(
         end_time: depth.saturating_sub(1),
         signals,
     })
+}
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("Invalid base64 character in PNG payload".to_string()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn save_waveform_png(
+    project_dir: Option<String>,
+    filename: String,
+    png_base64: String,
+) -> Result<String, String> {
+    let raw_b64 = png_base64
+        .split_once(',')
+        .map(|(_, b)| b)
+        .unwrap_or(&png_base64);
+    let bytes = decode_base64_bytes(raw_b64)?;
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("openfpga_waveform.png");
+    let out_dir = match project_dir.as_deref().map(str::trim) {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir).join("exports"),
+        _ => std::env::var_os("USERPROFILE")
+            .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+            .unwrap_or_else(std::env::temp_dir),
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let out_path = out_dir.join(safe_name);
+    std::fs::write(&out_path, &bytes).map_err(|e| e.to_string())?;
+    Ok(out_path.display().to_string())
+}
+
+#[tauri::command]
+fn save_waveform_vcd(
+    project_dir: Option<String>,
+    filename: String,
+    vcd_text: String,
+) -> Result<String, String> {
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("openfpga_hla_capture.vcd");
+    let out_dir = match project_dir.as_deref().map(str::trim) {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir).join("exports"),
+        _ => std::env::var_os("USERPROFILE")
+            .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+            .unwrap_or_else(std::env::temp_dir),
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let out_path = out_dir.join(safe_name);
+    std::fs::write(&out_path, vcd_text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(out_path.display().to_string())
 }
 
 #[tauri::command]
@@ -737,6 +1156,7 @@ fn build_and_flash_esp32(
     esp_model: Option<String>,
 ) -> Result<String, String> {
     let model = EspModel::from_id(esp_model.as_deref());
+    disconnect_internal(&state)?;
     let trimmed_port = com_port.trim();
     if !model.is_frdm_mcxa156() {
         if trimmed_port.is_empty() {
@@ -788,7 +1208,7 @@ fn build_and_flash_esp32(
         format!("[CXXRTL] Generating C++ model for `{top_module}`..."),
     );
     let runner = YosysRunner::new(YosysConfig {
-        yosys_path: Some(yosys_path),
+        yosys_path: Some(yosys_path.clone()),
         ghdl_path: resolve_ghdl_path(&default_managed_root()),
         extra_args: Vec::new(),
     });
@@ -798,6 +1218,19 @@ fn build_and_flash_esp32(
 
     let pin_header = generate_pin_map_header(&drc, &top_module);
     std::fs::write(&pin_map_path, &pin_header).map_err(|e| e.to_string())?;
+    for (probe_idx, b) in drc.bindings.iter().enumerate() {
+        let bit_str = b
+            .bit_index
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "clk".to_string());
+        let _ = app.emit(
+            "flash-log",
+            format!(
+                "[PIN MAP] probe_bit={probe_idx} port={} pin={} dir={:?} canon_bit={bit_str}",
+                b.port_name, b.package_pin, b.direction
+            ),
+        );
+    }
     let _ = app.emit(
         "flash-log",
         format!(
@@ -820,14 +1253,31 @@ fn build_and_flash_esp32(
         let _ = std::fs::create_dir_all(&inc_dir);
         let _ = std::fs::copy(&cxxrtl_path, inc_dir.join("design_cxxrtl.cpp"));
         let _ = std::fs::copy(&pin_map_path, inc_dir.join("pin_map.h"));
-        let _ = std::fs::write(frdm_dir.join("platformio.ini"), model.render_platformio_ini());
         let _ = app.emit(
             "flash-log",
-            "[MCXA156] Staged design_cxxrtl.cpp & pin_map.h for NXP FRDM-MCXA156 (MCU-Link)",
+            "[MCXA156] Staged design_cxxrtl.cpp & pin_map.h for NXP FRDM-MCXA156 (arm-none-eabi-g++ + MCU-Link, bypassing platformio.ini)",
         );
-        run_frdm_mcxa156_flash(&frdm_dir, &build_dir, |line| {
-            let _ = app.emit("flash-log", &line);
-        })
+        let custom_arm = state
+            .lock()
+            .ok()
+            .and_then(|g| g.custom_arm_bin_dir.clone());
+        let arm_status = tc_check_arm(&default_managed_root(), custom_arm.as_deref());
+        let arm_gpp = arm_status.arm_gcc_path.map(std::path::PathBuf::from);
+        let pyocd_exe = arm_status.pyocd_path.map(std::path::PathBuf::from);
+        let cxxrtl_inc = yosys_path
+            .parent()
+            .and_then(|bin| bin.parent())
+            .map(|root| root.join("share").join("yosys").join("include").join("backends").join("cxxrtl").join("runtime"));
+        run_frdm_mcxa156_flash_with_paths(
+            &frdm_dir,
+            &build_dir,
+            arm_gpp.as_deref(),
+            pyocd_exe.as_deref(),
+            cxxrtl_inc.as_deref(),
+            |line| {
+                let _ = app.emit("flash-log", &line);
+            },
+        )
         .map_err(|e| e.to_string())?;
 
         return Ok(format!(
@@ -1052,15 +1502,27 @@ pub fn run() {
             import_offline_toolchain,
             check_ghdl_toolchain,
             install_ghdl_from_url,
+            check_arm_toolchain,
+            set_arm_toolchain_path,
+            install_arm_toolchain,
+            install_pyocd,
+            delete_yosys_toolchain,
+            delete_ghdl_toolchain,
+            delete_arm_toolchain,
+            delete_pyocd,
+            delete_pio_toolchain,
             get_active_drc,
             validate_xdc,
             run_synthesis_and_sta,
             generate_rtl_schematic,
             run_hdl_testbench,
             arm_ila_trigger,
+            stop_ila_capture,
             get_ila_capture,
             simulate_forced_stimulus,
             run_immediate_ila_capture,
+            save_waveform_png,
+            save_waveform_vcd,
             create_project,
             open_project,
             add_project_file,

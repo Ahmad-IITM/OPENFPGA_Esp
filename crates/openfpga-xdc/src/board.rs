@@ -66,29 +66,29 @@ impl VirtualPeripheral {
         }
     }
 
-    /// Deterministic bit index in the USB-CDC virtual I/O packet.
+    /// Deterministic canonical bit index in the USB-CDC virtual I/O packet (`IN:` / `OUT:`).
     ///
-    /// - Inputs (`SW0–SW1`, `BTN0–BTN3`) occupy bits `0..=5` of the input bitmask.
-    /// - Outputs (`LD0–LD3`, `LD4_RGB`, `LD5_RGB`, `PMOD_JA/JB`) occupy bits `0..=15` of the output bitmask.
+    /// - Inputs: `D19`=0, `D20`=1, `M20`=2, `M19`=3, `L20`=4, `L19`=5 (plus `K19`=6, `K18`=7)
+    /// - Outputs: `N15`=0, `G17`=1, `L15`=2, `R14`=3, `P14`=4, `N16`=5, `M14`=6, `M15`=7, `L14`=8, `G14`=9, `Y18..Y14`=10..15
     /// - `SysClk` does not occupy a user I/O bitmask slot.
     pub const fn bit_index(self) -> Option<u8> {
         match self {
-            Self::Sw0 => Some(0),
-            Self::Sw1 => Some(1),
-            Self::Btn0 => Some(2),
-            Self::Btn1 => Some(3),
-            Self::Btn2 => Some(4),
-            Self::Btn3 => Some(5),
-            Self::Ld0 => Some(0),
-            Self::Ld1 => Some(1),
-            Self::Ld2 => Some(2),
-            Self::Ld3 => Some(3),
-            Self::Ld4R => Some(4),
-            Self::Ld4G => Some(5),
-            Self::Ld4B => Some(6),
-            Self::Ld5R => Some(7),
-            Self::Ld5G => Some(8),
-            Self::Ld5B => Some(9),
+            Self::Btn0 => Some(0),    // D19 (SW0 / P1_7 SW2)
+            Self::Btn1 => Some(1),    // D20 (SW1 / P3_29 SW3)
+            Self::Sw0 => Some(2),     // M20 (SW2)
+            Self::Sw1 => Some(3),     // M19 (SW3)
+            Self::Btn2 => Some(4),    // L20 (BTN0)
+            Self::Btn3 => Some(5),    // L19 (BTN1)
+            Self::Ld4R => Some(0),    // N15 (LD4_R / P3_12 D12 Red)
+            Self::Ld4G => Some(1),    // G17 (LD4_G / P3_13 D12 Green)
+            Self::Ld4B => Some(2),    // L15 (LD4_B / P3_0 D12 Blue)
+            Self::Ld0 => Some(3),     // R14 (LD0)
+            Self::Ld1 => Some(4),     // P14 (LD1)
+            Self::Ld2 => Some(5),     // N16 (LD2)
+            Self::Ld3 => Some(6),     // M14 (LD3)
+            Self::Ld5R => Some(7),    // M15 (LD5_R)
+            Self::Ld5G => Some(8),    // L14 (LD5_G)
+            Self::Ld5B => Some(9),    // G14 (LD5_B)
             Self::PmodJa0 => Some(10),
             Self::PmodJa1 => Some(11),
             Self::PmodJa2 => Some(12),
@@ -240,6 +240,18 @@ pub fn lookup_z720_pin(package_pin: &str) -> Option<Z720PinEntry> {
         .iter()
         .copied()
         .find(|entry| entry.package_pin.eq_ignore_ascii_case(package_pin))
+}
+
+/// Canonical I/O bit index for a Virtual Z7-20 `PACKAGE_PIN`.
+pub fn canonical_pin_bit_index(package_pin: &str) -> Option<u8> {
+    if let Some(entry) = lookup_z720_pin(package_pin) {
+        return entry.peripheral.bit_index();
+    }
+    match package_pin.trim().to_ascii_uppercase().as_str() {
+        "K19" => Some(6),
+        "K18" => Some(7),
+        _ => None,
+    }
 }
 
 /// Classification of an ESP32-S3 N16R8 GPIO under DRC rules.

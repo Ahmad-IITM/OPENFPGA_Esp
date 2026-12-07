@@ -1,9 +1,15 @@
 //! Managed `oss-cad-suite` auto-downloader and offline archive importer.
 
+pub mod arm;
 pub mod downloader;
 pub mod offline;
 pub mod paths;
 
+pub use arm::{
+    arm_search_bin_dirs, check_arm_toolchain, delete_arm_toolchain, delete_ghdl_toolchain,
+    delete_pyocd, delete_yosys_toolchain, install_arm_toolchain, install_pyocd_only,
+    pyocd_search_dirs, ArmToolchainStatus,
+};
 pub use downloader::{
     download_and_install_ghdl, download_and_install_oss_cad_suite, download_binary_file,
     ToolchainError, ToolchainProgress, ToolchainStage,
@@ -119,5 +125,34 @@ mod tests {
         let _ = fs::remove_dir_all(&direct_root);
 
         let _ = fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn check_arm_toolchain_detects_custom_bin_dir() {
+        let root = fresh_temp_dir("arm_custom");
+        let arm_root = root.join("arm-gnu-toolchain");
+        let arm_bin = arm_root.join("bin");
+        let cxx_bits = arm_root
+            .join("arm-none-eabi")
+            .join("include")
+            .join("c++")
+            .join("13.3.1")
+            .join("arm-none-eabi")
+            .join("thumb")
+            .join("v8-m.main+fp")
+            .join("hard")
+            .join("bits");
+        fs::create_dir_all(&arm_bin).unwrap();
+        fs::create_dir_all(&cxx_bits).unwrap();
+        fs::write(arm_bin.join("arm-none-eabi-g++.exe"), b"").unwrap();
+        fs::write(arm_bin.join("arm-none-eabi-objcopy.exe"), b"").unwrap();
+        fs::write(cxx_bits.join("c++config.h"), b"// test").unwrap();
+
+        let status = check_arm_toolchain(&root, Some(arm_bin.to_str().unwrap()));
+        assert!(status.arm_gcc_installed);
+        assert!(status.arm_gcc_path.is_some());
+        assert!(status.arm_objcopy_path.is_some());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

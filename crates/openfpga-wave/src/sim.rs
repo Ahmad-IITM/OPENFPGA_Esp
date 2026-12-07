@@ -105,6 +105,7 @@ pub fn run_testbench_with_tools(
         .unwrap_or(0);
     let work_dir = env::temp_dir().join(format!("openfpga_wave_sim_{nonce}"));
     fs::create_dir_all(&work_dir)?;
+    fs::create_dir_all(work_dir.join("sim"))?;
 
     let ext = file_ext.trim_start_matches('.').to_ascii_lowercase();
     let is_vhdl = ext == "vhd" || ext == "vhdl";
@@ -186,15 +187,17 @@ pub fn run_testbench_with_tools(
         ok_run
     };
 
-    // Locate any generated .vcd file (preferring dump.vcd)
+    // Locate any generated .vcd file (preferring dump.vcd, checking work_dir and work_dir/sim)
     let mut vcd_path = work_dir.join("dump.vcd");
     if !vcd_path.is_file() {
-        if let Ok(entries) = fs::read_dir(&work_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("vcd") {
-                    vcd_path = p;
-                    break;
+        'search: for dir in [&work_dir, &work_dir.join("sim")] {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|e| e.to_str()) == Some("vcd") {
+                        vcd_path = p;
+                        break 'search;
+                    }
                 }
             }
         }

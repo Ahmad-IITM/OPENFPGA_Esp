@@ -112,10 +112,20 @@ impl ByteStream for Box<dyn SerialPort> {
     }
 }
 
+/// Events emitted by the FRDM-MCXA156 newline-delimited ASCII HIL protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsciiHilEvent {
+    OutMask(u16),
+    InPhysMask(u16),
+    IlaSample { idx: usize, probe_word: u32 },
+    IlaDone { trigger_idx: usize },
+}
+
 /// Background 60 FPS HIL transport session over USB-CDC or a mock [`ByteStream`].
 pub struct HilSession {
     input_tx: watch::Sender<HostInputFrame>,
     telemetry_rx: watch::Receiver<Option<DeviceTelemetryFrame>>,
+    ascii_cmd_tx: Option<std::sync::mpsc::Sender<String>>,
     running: Arc<AtomicBool>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -185,14 +195,153 @@ impl HilSession {
         Self {
             input_tx,
             telemetry_rx,
+            ascii_cmd_tx: None,
             running,
             worker_handle: Some(worker_handle),
+        }
+    }
+
+    /// Open a physical COM port at `baud_rate` using the FRDM-MCXA156 ASCII protocol.
+    pub fn connect_serial_ascii(
+        port_name: &str,
+        baud_rate: u32,
+    ) -> Result<(Self, tokio::sync::mpsc::UnboundedReceiver<AsciiHilEvent>), TransportError> {
+        let port = serialport::new(port_name, baud_rate)
+            .timeout(Duration::from_millis(8))
+            .open()
+            .map_err(|source| TransportError::OpenPort {
+                port: port_name.to_string(),
+                source,
+            })?;
+        Ok(Self::start_ascii(port))
+    }
+
+    /// Start a background ASCII reader/writer session over any [`ByteStream`].
+    pub fn start_ascii<S: ByteStream>(
+        mut stream: S,
+    ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<AsciiHilEvent>) {
+        let initial_input = HostInputFrame {
+            seq: 0,
+            virtual_inputs_mask: 0,
+            clock_control: ClockControl::Run,
+            target_hz: 1_000_000,
+        };
+        let (input_tx, _input_rx) = watch::channel(initial_input);
+        let (telemetry_tx, telemetry_rx) = watch::channel(None);
+        let (ascii_cmd_tx, ascii_cmd_rx) = std::sync::mpsc::channel::<String>();
+        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<AsciiHilEvent>();
+        let running = Arc::new(AtomicBool::new(true));
+        let running_worker = Arc::clone(&running);
+
+        let worker_handle = std::thread::spawn(move || {
+            let mut line_buf = Vec::<u8>::with_capacity(128);
+            let mut read_buf = [0u8; 1024];
+            let mut seq: u16 = 0;
+            let mut sim_cycles: u64 = 0;
+
+            while running_worker.load(Ordering::Relaxed) {
+                match stream.read_chunk(&mut read_buf) {
+                    Ok(n) if n > 0 => {
+                        for &b in &read_buf[..n] {
+                            if b == b'\n' || b == b'\r' {
+                                if !line_buf.is_empty() {
+                                    if let Ok(line) = std::str::from_utf8(&line_buf) {
+                                        let trimmed = line.trim();
+                                        if let Some(hex) = trimmed.strip_prefix("OUT:") {
+                                            if let Ok(mask) = u16::from_str_radix(hex.trim(), 16) {
+                                                seq = seq.wrapping_add(1);
+                                                sim_cycles = sim_cycles.wrapping_add(1);
+                                                let _ = telemetry_tx.send(Some(DeviceTelemetryFrame {
+                                                    seq,
+                                                    outputs_mask: mask,
+                                                    physical_inputs_mask: 0,
+                                                    sim_cycles,
+                                                    status_flags: 1,
+                                                }));
+                                                let _ = event_tx.send(AsciiHilEvent::OutMask(mask));
+                                            }
+                                        } else if let Some(hex) = trimmed.strip_prefix("IN_PHYS:") {
+                                            if let Ok(phys) = u16::from_str_radix(hex.trim(), 16) {
+                                                let _ = event_tx.send(AsciiHilEvent::InPhysMask(phys));
+                                            }
+                                        } else if let Some(rest) = trimmed.strip_prefix("ILA_SAMPLE:") {
+                                            if let Some((idx_s, hex_s)) = rest.split_once(':') {
+                                                if let (Ok(idx), Ok(probe_word)) = (
+                                                    idx_s.trim().parse::<usize>(),
+                                                    u32::from_str_radix(hex_s.trim(), 16),
+                                                ) {
+                                                    let _ = event_tx.send(AsciiHilEvent::IlaSample {
+                                                        idx,
+                                                        probe_word,
+                                                    });
+                                                }
+                                            }
+                                        } else if let Some(trig_s) = trimmed.strip_prefix("ILA_DONE:") {
+                                            if let Ok(trigger_idx) = trig_s.trim().parse::<usize>() {
+                                                let _ = event_tx.send(AsciiHilEvent::IlaDone { trigger_idx });
+                                            }
+                                        }
+                                    }
+                                    line_buf.clear();
+                                }
+                            } else if line_buf.len() < 120 {
+                                line_buf.push(b);
+                            } else {
+                                line_buf.clear();
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(_) => break,
+                }
+
+                let mut wrote = false;
+                while let Ok(cmd) = ascii_cmd_rx.try_recv() {
+                    if stream.write_all_bytes(cmd.as_bytes()).is_err() {
+                        break;
+                    }
+                    wrote = true;
+                }
+                if wrote && stream.flush_bytes().is_err() {
+                    break;
+                }
+
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        (
+            Self {
+                input_tx,
+                telemetry_rx,
+                ascii_cmd_tx: Some(ascii_cmd_tx),
+                running,
+                worker_handle: Some(worker_handle),
+            },
+            event_rx,
+        )
+    }
+
+    /// Return true if this session uses the FRDM-MCXA156 ASCII protocol.
+    pub fn is_ascii_mode(&self) -> bool {
+        self.ascii_cmd_tx.is_some()
+    }
+
+    /// Enqueue a raw newline-delimited ASCII command for transmission to the MCU.
+    pub fn send_ascii_command(&self, cmd: String) {
+        if let Some(tx) = &self.ascii_cmd_tx {
+            let line = if cmd.ends_with('\n') { cmd } else { format!("{cmd}\n") };
+            let _ = tx.send(line);
         }
     }
 
     /// Update the virtual inputs and clock control sent to the ESP32-S3 at 60 FPS.
     pub fn set_host_input(&self, frame: HostInputFrame) {
         let _ = self.input_tx.send(frame);
+        if let Some(tx) = &self.ascii_cmd_tx {
+            let _ = tx.send(format!("IN:{:04X}\n", frame.virtual_inputs_mask));
+        }
     }
 
     /// Subscribe to live [`DeviceTelemetryFrame`] updates via `tokio::sync::watch`.

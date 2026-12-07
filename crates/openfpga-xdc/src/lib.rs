@@ -174,12 +174,12 @@ set_property -dict { PACKAGE_PIN N15 IOSTANDARD LVCMOS33 } [get_ports { ld4_r }]
         let sw0 = report.bindings.iter().find(|b| b.port_name == "sw0").unwrap();
         assert_eq!(sw0.control_mode, PinControlMode::PhysicalLocked);
         assert_eq!(sw0.virtual_peripheral, Some(VirtualPeripheral::Sw0));
-        assert_eq!(sw0.bit_index, Some(0));
+        assert_eq!(sw0.bit_index, Some(2));
 
         let btn0 = report.bindings.iter().find(|b| b.port_name == "btn0").unwrap();
         assert_eq!(btn0.control_mode, PinControlMode::PhysicalLocked);
         assert_eq!(btn0.virtual_peripheral, Some(VirtualPeripheral::Btn0));
-        assert_eq!(btn0.bit_index, Some(2));
+        assert_eq!(btn0.bit_index, Some(0));
 
         let ld0 = report.bindings.iter().find(|b| b.port_name == "ld0").unwrap();
         assert_eq!(ld0.control_mode, PinControlMode::Virtual);
@@ -187,10 +187,10 @@ set_property -dict { PACKAGE_PIN N15 IOSTANDARD LVCMOS33 } [get_ports { ld4_r }]
 
         assert_eq!(report.auto_telemetry_outputs.len(), 2);
         assert_eq!(report.auto_telemetry_outputs[0].port_name, "ld0");
-        assert_eq!(report.auto_telemetry_outputs[0].bit_index, 0);
+        assert_eq!(report.auto_telemetry_outputs[0].bit_index, 3);
         assert_eq!(report.auto_telemetry_outputs[0].esp32_gpio, 8);
         assert_eq!(report.auto_telemetry_outputs[1].port_name, "ld4_r");
-        assert_eq!(report.auto_telemetry_outputs[1].bit_index, 4);
+        assert_eq!(report.auto_telemetry_outputs[1].bit_index, 0);
         assert_eq!(report.auto_telemetry_outputs[1].esp32_gpio, 12);
 
         let bitmask = report.usb_cdc_bitmask_map();
@@ -199,7 +199,7 @@ set_property -dict { PACKAGE_PIN N15 IOSTANDARD LVCMOS33 } [get_ports { ld4_r }]
         assert_eq!(bitmask.inputs[1].bit_index, 2);
         assert_eq!(bitmask.outputs.len(), 2);
         assert_eq!(bitmask.outputs[0].bit_index, 0);
-        assert_eq!(bitmask.outputs[1].bit_index, 4);
+        assert_eq!(bitmask.outputs[1].bit_index, 3);
     }
 
     #[test]

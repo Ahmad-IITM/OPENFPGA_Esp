@@ -541,7 +541,8 @@ impl YosysRunner {
 }
 
 fn yosys_path_str(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let norm = path.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
+    format!("\"{norm}\"")
 }
 
 /// Prepend `<oss-cad-suite>/bin` and `<oss-cad-suite>/lib` to `PATH` so Windows

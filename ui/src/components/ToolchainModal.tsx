@@ -1,6 +1,11 @@
 import { useState } from "react";
-import { Download, FolderArchive, RefreshCw, X } from "lucide-react";
-import type { PioStatus, ToolchainProgress, ToolchainStatus } from "../types";
+import { Download, FolderArchive, RefreshCw, Trash2, X } from "lucide-react";
+import type {
+  ArmToolchainStatus,
+  PioStatus,
+  ToolchainProgress,
+  ToolchainStatus,
+} from "../types";
 
 interface ToolchainModalProps {
   open: boolean;
@@ -14,6 +19,9 @@ interface ToolchainModalProps {
   ghdlPath: string | null;
   ghdlBusy: boolean;
   ghdlError: string | null;
+  armStatus: ArmToolchainStatus | null;
+  armBusy: boolean;
+  armError: string | null;
   onClose: () => void;
   onInstallUrl: (url: string) => void;
   onImportOffline: (archivePath: string) => void;
@@ -22,6 +30,15 @@ interface ToolchainModalProps {
   onInstallPythonAndPio: (pythonVersion: string, cleanReinstall?: boolean) => void;
   onRefreshGhdl: () => void;
   onInstallGhdl: (url: string) => void;
+  onRefreshArm: () => void;
+  onSetArmPath: (path: string) => void;
+  onInstallArm: (source?: string) => void;
+  onInstallPyocd: () => void;
+  onDeleteYosys: () => void;
+  onDeleteGhdl: () => void;
+  onDeleteArm: () => void;
+  onDeletePyocd: () => void;
+  onDeletePio: () => void;
 }
 
 const DEFAULT_OSS_URL =
@@ -39,6 +56,9 @@ export function ToolchainModal({
   ghdlPath,
   ghdlBusy,
   ghdlError,
+  armStatus,
+  armBusy,
+  armError,
   onClose,
   onInstallUrl,
   onImportOffline,
@@ -47,10 +67,21 @@ export function ToolchainModal({
   onInstallPythonAndPio,
   onRefreshGhdl,
   onInstallGhdl,
+  onRefreshArm,
+  onSetArmPath,
+  onInstallArm,
+  onInstallPyocd,
+  onDeleteYosys,
+  onDeleteGhdl,
+  onDeleteArm,
+  onDeletePyocd,
+  onDeletePio,
 }: ToolchainModalProps) {
   const [url, setUrl] = useState(DEFAULT_OSS_URL);
   const [archivePath, setArchivePath] = useState("");
   const [ghdlUrl, setGhdlUrl] = useState("latest");
+  const [armPathInput, setArmPathInput] = useState("");
+  const [armSourceInput, setArmSourceInput] = useState("");
   const [pythonVersion, setPythonVersion] = useState("3.12.8");
 
   if (!open) return null;
@@ -78,8 +109,18 @@ export function ToolchainModal({
 
         <div className="space-y-4 p-4">
           {status !== "NotInstalled" && (
-            <div className="rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
-              Active Yosys: {status.Ready.yosys_path}
+            <div className="flex items-center justify-between gap-2 rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+              <span className="min-w-0 break-all">Active Yosys: {status.Ready.yosys_path}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onDeleteYosys}
+                title="Delete managed OSS CAD Suite / Yosys"
+                className="flex shrink-0 items-center gap-1 rounded border border-[#C42B1C]/40 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-[#C42B1C] hover:bg-[#FDECEA] disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                Delete
+              </button>
             </div>
           )}
 
@@ -175,8 +216,18 @@ export function ToolchainModal({
             </div>
 
             {ghdlPath ? (
-              <div className="rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
-                GHDL Ready: {ghdlPath}
+              <div className="flex items-center justify-between gap-2 rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+                <span className="min-w-0 break-all">GHDL Ready: {ghdlPath}</span>
+                <button
+                  type="button"
+                  disabled={ghdlBusy}
+                  onClick={onDeleteGhdl}
+                  title="Delete managed GHDL"
+                  className="flex shrink-0 items-center gap-1 rounded border border-[#C42B1C]/40 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-[#C42B1C] hover:bg-[#FDECEA] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete
+                </button>
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -212,6 +263,155 @@ export function ToolchainModal({
             )}
           </div>
 
+          {/* ARM GNU Toolchain & pyOCD (NXP FRDM-MCXA156) */}
+          <div className="space-y-2 border-t border-[#C8CDD2] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-[#1E1E1E]">
+                ARM GNU Toolchain (arm-none-eabi-g++) &amp; pyOCD (FRDM-MCXA156)
+              </span>
+              <button
+                type="button"
+                disabled={armBusy}
+                onClick={onRefreshArm}
+                className="flex items-center gap-1 rounded border border-[#C8CDD2] bg-[#F0F0F0] px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] hover:bg-[#E6E8EB] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${armBusy ? "animate-spin" : ""}`}
+                />
+                Refresh
+              </button>
+            </div>
+
+            {armStatus?.arm_gcc_installed ? (
+              <div className="flex items-start justify-between gap-2 rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+                <div className="min-w-0 break-all">
+                  <div>
+                    Installed: {armStatus.arm_gcc_path}
+                    {armStatus.arm_gcc_version ? ` (${armStatus.arm_gcc_version})` : ""}
+                  </div>
+                  {armStatus.arm_objcopy_path && (
+                    <div className="mt-0.5 text-[10px]">
+                      objcopy: {armStatus.arm_objcopy_path}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={armBusy}
+                  onClick={onDeleteArm}
+                  title="Delete managed ARM GNU Toolchain"
+                  className="flex shrink-0 items-center gap-1 rounded border border-[#C42B1C]/40 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-[#C42B1C] hover:bg-[#FDECEA] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete
+                </button>
+              </div>
+            ) : (
+              <div className="rounded border border-[#B25E00]/40 bg-[#FFF4E5] px-2.5 py-1.5 text-[11px] font-medium text-[#B25E00]">
+                Missing: arm-none-eabi-g++ not found (required for NXP FRDM-MCXA156)
+              </div>
+            )}
+
+            {armStatus?.pyocd_installed ? (
+              <div className="flex items-center justify-between gap-2 rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+                <span className="min-w-0 break-all">
+                  pyOCD Installed: {armStatus.pyocd_path}
+                  {armStatus.pyocd_version ? ` (v${armStatus.pyocd_version})` : ""} ·
+                  mcxa156 pack: {armStatus.mcxa156_pack_installed ? "Installed" : "Missing"}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  {!armStatus.mcxa156_pack_installed && (
+                    <button
+                      type="button"
+                      disabled={armBusy}
+                      onClick={onInstallPyocd}
+                      className="rounded border border-[#0066B8] bg-[#0066B8] px-2 py-0.5 font-sans text-[10px] font-medium text-white hover:bg-[#005599] disabled:opacity-50"
+                    >
+                      Install Pack
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={armBusy}
+                    onClick={onDeletePyocd}
+                    title="Uninstall pyOCD"
+                    className="flex items-center gap-1 rounded border border-[#C42B1C]/40 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-[#C42B1C] hover:bg-[#FDECEA] disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 rounded border border-[#B25E00]/40 bg-[#FFF4E5] p-2.5">
+                <span className="text-[11px] font-medium text-[#B25E00]">
+                  Missing: pyocd not found (needed for MCU-Link CMSIS-DAP flashing)
+                </span>
+                <button
+                  type="button"
+                  disabled={armBusy}
+                  onClick={onInstallPyocd}
+                  className="flex shrink-0 items-center gap-1 rounded border border-[#0066B8] bg-[#0066B8] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#005599] disabled:opacity-50"
+                >
+                  <Download className="h-3 w-3" />
+                  {armBusy ? "Installing..." : "Install pyOCD"}
+                </button>
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={armPathInput}
+                onChange={(e) => setArmPathInput(e.target.value)}
+                disabled={armBusy}
+                placeholder={
+                  armStatus?.custom_arm_bin_dir ??
+                  "Optional custom ARM GNU bin folder (e.g. C:\\...\\bin)"
+                }
+                className="flex-1 rounded border border-[#C8CDD2] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={armBusy}
+                onClick={() => onSetArmPath(armPathInput)}
+                className="rounded border border-[#C8CDD2] bg-[#F0F0F0] px-2.5 py-1.5 text-[11px] font-medium text-[#1E1E1E] hover:bg-[#E6E8EB] disabled:opacity-50"
+              >
+                Apply Path
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={armSourceInput}
+                onChange={(e) => setArmSourceInput(e.target.value)}
+                disabled={armBusy}
+                placeholder="Optional ARM GNU .zip path or URL (blank = auto-download ARM GNU 13.3 + pip pyocd)"
+                className="flex-1 rounded border border-[#C8CDD2] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={armBusy}
+                onClick={() => onInstallArm(armSourceInput)}
+                className="flex shrink-0 items-center gap-1.5 rounded border border-[#0066B8] bg-[#0066B8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#005599] disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {armBusy
+                  ? "Installing..."
+                  : armStatus?.arm_gcc_installed && armStatus?.pyocd_installed
+                    ? "Reinstall"
+                    : "Install"}
+              </button>
+            </div>
+
+            {armError && (
+              <div className="rounded border border-[#C42B1C]/40 bg-[#FDECEA] p-2.5 font-mono text-[11px] text-[#C42B1C]">
+                {armError}
+              </div>
+            )}
+          </div>
+
           {/* ESP32-S3 Hardware Toolchain (PlatformIO CLI) */}
           <div className="space-y-2 border-t border-[#C8CDD2] pt-3">
             <div className="flex items-center justify-between">
@@ -232,10 +432,22 @@ export function ToolchainModal({
             </div>
 
             {pioStatus?.installed ? (
-              <div className="rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
-                PIO Ready ({pioStatus.is_isolated ? "Isolated" : "System"}):{" "}
-                {pioStatus.path}
-                {pioStatus.version ? ` (${pioStatus.version})` : ""}
+              <div className="flex items-center justify-between gap-2 rounded border border-[#1A7F37]/40 bg-[#E6F4EA] p-2.5 font-mono text-[11px] text-[#1A7F37]">
+                <span className="min-w-0 break-all">
+                  PIO Ready ({pioStatus.is_isolated ? "Isolated" : "System"}):{" "}
+                  {pioStatus.path}
+                  {pioStatus.version ? ` (${pioStatus.version})` : ""}
+                </span>
+                <button
+                  type="button"
+                  disabled={pioBusy}
+                  onClick={onDeletePio}
+                  title="Delete isolated PlatformIO toolchain"
+                  className="flex shrink-0 items-center gap-1 rounded border border-[#C42B1C]/40 bg-white px-2 py-0.5 font-sans text-[10px] font-medium text-[#C42B1C] hover:bg-[#FDECEA] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete
+                </button>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 rounded border border-[#B25E00]/40 bg-[#FFF4E5] p-2.5">

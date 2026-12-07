@@ -108,7 +108,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             sv_script,
-            "read_verilog -sv rtl/z720_blinky.sv; hierarchy -check -top z720_blinky; proc; opt; write_cxxrtl -O4 build/design_cxxrtl.cpp"
+            "read_verilog -sv \"rtl/z720_blinky.sv\"; hierarchy -check -top z720_blinky; proc; opt; write_cxxrtl -O4 \"build/design_cxxrtl.cpp\""
         );
 
         let vhd_script = YosysRunner::build_cxxrtl_script(
@@ -119,7 +119,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             vhd_script,
-            "ghdl rtl/alu.vhd -e alu; hierarchy -check -top alu; proc; opt; write_cxxrtl -O4 build/design_cxxrtl.cpp"
+            "ghdl \"rtl/alu.vhd\" -e alu; hierarchy -check -top alu; proc; opt; write_cxxrtl -O4 \"build/design_cxxrtl.cpp\""
+        );
+
+        let spaced = YosysRunner::build_cxxrtl_script(
+            Path::new("D:\\OpenFPGA-Projects\\TESTCODE FRDM\\rtl\\top.sv"),
+            "top",
+            Path::new("D:\\OpenFPGA-Projects\\TESTCODE FRDM\\build\\design_cxxrtl.cpp"),
+        )
+        .unwrap();
+        assert_eq!(
+            spaced,
+            "read_verilog -sv \"D:/OpenFPGA-Projects/TESTCODE FRDM/rtl/top.sv\"; hierarchy -check -top top; proc; opt; write_cxxrtl -O4 \"D:/OpenFPGA-Projects/TESTCODE FRDM/build/design_cxxrtl.cpp\""
         );
     }
 
@@ -135,6 +146,6 @@ set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { ld[0] }]
         assert!(header.contains("#define OPENFPGA_CXXRTL_CLASS p_z720_blinky"));
         assert!(header.contains("\"sw[0]\", \"M20\""));
         assert!(header.contains("\"ld[0]\", \"R14\""));
-        assert!(header.contains("OPENFPGA_PHYSICAL_INPUT_MASK = 0x0001;"));
+        assert!(header.contains("OPENFPGA_PHYSICAL_INPUT_MASK = 0x0004;"));
     }
 }

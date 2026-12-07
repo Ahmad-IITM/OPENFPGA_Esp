@@ -6,13 +6,14 @@ import type { WaveformData, WaveSignal } from "../types";
  */
 export function mergeWaveformsSequential(
   prev: WaveformData | null,
-  next: WaveformData
+  next: WaveformData,
+  sampleGap: number = 0
 ): WaveformData {
   if (!prev || prev.signals.length === 0) {
     return next;
   }
 
-  const offset = prev.end_time;
+  const offset = prev.end_time + sampleGap;
   const newEndTime = offset + next.end_time;
 
   const nextByName = new Map<string, WaveSignal>();

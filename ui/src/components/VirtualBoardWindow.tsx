@@ -5,12 +5,15 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  Lock,
   Move,
   Pause,
   Play,
   RotateCcw,
   StepForward,
+  Unlock,
 } from "lucide-react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { VirtualZ720Board } from "./VirtualZ720Board";
 import type { DeviceTelemetryFrame, DrcReport, TargetMode } from "../types";
 
@@ -26,7 +29,59 @@ export function VirtualBoardWindow() {
   const [pinDrawerOpen, setPinDrawerOpen] = useState(true);
   const [mockMode, setMockMode] = useState(false);
   const [targetMode, setTargetMode] = useState<TargetMode>("esp32_hil");
+  const [espModel, setEspModel] = useState<string>(() => {
+    try {
+      return localStorage.getItem("openfpga_esp_model") ?? "esp32-s3-devkitc-1";
+    } catch {
+      return "esp32-s3-devkitc-1";
+    }
+  });
   const [overrideMask, setOverrideMask] = useState(0);
+  const [virtualOverrideEnabled, setVirtualOverrideEnabled] = useState(false);
+
+  // Default to Locked on physical FRDM-MCXA156 / ESP32 HIL, Unlocked in Mock HIL / Virtual Only
+  useEffect(() => {
+    const shouldUnlock = mockMode || targetMode === "virtual_board";
+    setVirtualOverrideEnabled(shouldUnlock);
+    if (!shouldUnlock) {
+      setVirtualInputsMask(0);
+      invoke("update_virtual_inputs", {
+        virtualInputsMask: 0,
+        clockControl,
+        targetHz: 1_000_000,
+      }).catch(() => {});
+    }
+  }, [mockMode, targetMode, espModel]);
+
+  // Auto-release virtual overrides (IN:0000) when Virtual Board closes or unmounts
+  useEffect(() => {
+    const releaseOverrides = () => {
+      setVirtualOverrideEnabled(false);
+      setVirtualInputsMask(0);
+      invoke("update_virtual_inputs", {
+        virtualInputsMask: 0,
+        clockControl: 1,
+        targetHz: 1_000_000,
+      }).catch(() => {});
+    };
+
+    window.addEventListener("beforeunload", releaseOverrides);
+    let unlistenClose: (() => void) | undefined;
+    getCurrentWebviewWindow()
+      .onCloseRequested(() => {
+        releaseOverrides();
+      })
+      .then((unlisten) => {
+        unlistenClose = unlisten;
+      })
+      .catch(() => {});
+
+    return () => {
+      window.removeEventListener("beforeunload", releaseOverrides);
+      unlistenClose?.();
+      releaseOverrides();
+    };
+  }, []);
 
   useEffect(() => {
     invoke<DrcReport | null>("get_active_drc")
@@ -51,8 +106,16 @@ export function VirtualBoardWindow() {
       setTargetMode(e.payload);
     });
 
+    const unlistenEspModel = listen<string>("esp-model-changed", (e) => {
+      setEspModel(e.payload);
+    });
+
     const unlistenOverride = listen<number>("virtual-override-changed", (e) => {
       setOverrideMask(e.payload);
+    });
+
+    const unlistenVirtIn = listen<number>("virtual-inputs-changed", (e) => {
+      setVirtualInputsMask(e.payload);
     });
 
     const unlistenTelem = listen<DeviceTelemetryFrame>("hil-telemetry", (e) => {
@@ -83,7 +146,9 @@ export function VirtualBoardWindow() {
       unlistenProject.then((fn) => fn()).catch(() => {});
       unlistenHilMode.then((fn) => fn()).catch(() => {});
       unlistenTargetMode.then((fn) => fn()).catch(() => {});
+      unlistenEspModel.then((fn) => fn()).catch(() => {});
       unlistenOverride.then((fn) => fn()).catch(() => {});
+      unlistenVirtIn.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -113,6 +178,14 @@ export function VirtualBoardWindow() {
     }
   };
 
+  const toggleGlobalOverride = async () => {
+    const next = !virtualOverrideEnabled;
+    setVirtualOverrideEnabled(next);
+    if (!next) {
+      await sendInputs(0, clockControl);
+    }
+  };
+
   const outputsMask = telemetry?.outputs_mask ?? 0;
   const physicalInputsMask = telemetry?.physical_inputs_mask ?? 0;
 
@@ -129,8 +202,34 @@ export function VirtualBoardWindow() {
             Virtual Z7-20 Hardware Target
           </span>
           <span className="rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#5A626A]">
-            ESP32-S3 HIL Mirror
+            {espModel === "frdm_mcxa156"
+              ? mockMode
+                ? "FRDM-MCXA156 (Mock HIL)"
+                : "FRDM-MCXA156 HIL Mirror"
+              : "ESP32-S3 HIL Mirror"}
           </span>
+          <button
+            type="button"
+            disabled={mockMode || targetMode === "virtual_board"}
+            onClick={toggleGlobalOverride}
+            title={
+              virtualOverrideEnabled
+                ? "Click to lock to physical board buttons (sends IN:0000)"
+                : "Click to unlock Virtual Board switch/button overrides"
+            }
+            className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition ${
+              virtualOverrideEnabled
+                ? "border-[#0066B8] bg-[#E8F1FB] text-[#005299] hover:bg-[#D5E6FA]"
+                : "border-[#B25E00] bg-[#FFF4E5] text-[#B25E00] hover:bg-[#FFE8CC]"
+            } disabled:opacity-75`}
+          >
+            {virtualOverrideEnabled ? (
+              <Unlock className="h-3 w-3" />
+            ) : (
+              <Lock className="h-3 w-3" />
+            )}
+            {virtualOverrideEnabled ? "Unlocked · Virtual Override" : "Locked · Board Controls"}
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -194,6 +293,8 @@ export function VirtualBoardWindow() {
         calibrateMode={calibrateMode}
         mockMode={mockMode}
         targetMode={targetMode}
+        espModel={espModel}
+        virtualOverrideEnabled={virtualOverrideEnabled}
         onUpdateInputs={(mask) => sendInputs(mask, clockControl)}
         onToggleOverrideBit={handleToggleOverrideBit}
       />
@@ -220,8 +321,28 @@ export function VirtualBoardWindow() {
           <div className="grid max-h-48 grid-cols-1 gap-3 overflow-y-auto p-2.5 md:grid-cols-2">
             {/* Inputs Table */}
             <div className="rounded border border-[#C8CDD2]">
-              <div className="border-b border-[#C8CDD2] bg-[#F5F6F7] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#5A626A]">
-                Inputs (ESP32-S3 &amp; Virtual &rarr; Design)
+              <div className="flex items-center justify-between border-b border-[#C8CDD2] bg-[#F5F6F7] px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#5A626A]">
+                <span>
+                  Used Inputs ({virtualOverrideEnabled ? "Virtual Override" : "Board Controls"})
+                </span>
+                {!(mockMode || targetMode === "virtual_board") && (
+                  <button
+                    type="button"
+                    onClick={toggleGlobalOverride}
+                    className={`flex items-center gap-1 rounded border px-1.5 py-0 text-[9px] font-bold normal-case ${
+                      virtualOverrideEnabled
+                        ? "border-[#0066B8] bg-[#E8F1FB] text-[#005299]"
+                        : "border-[#B25E00] bg-[#FFF4E5] text-[#B25E00]"
+                    }`}
+                  >
+                    {virtualOverrideEnabled ? (
+                      <Unlock className="h-2.5 w-2.5" />
+                    ) : (
+                      <Lock className="h-2.5 w-2.5" />
+                    )}
+                    {virtualOverrideEnabled ? "Lock to Board" : "Unlock Override"}
+                  </button>
+                )}
               </div>
               {inputBindings.length === 0 ? (
                 <div className="p-2 text-[11px] text-[#5A626A]">
@@ -246,7 +367,7 @@ export function VirtualBoardWindow() {
                       const isMixedMode = targetMode === "esp32_hil" && mockMode;
                       const isBoundPhys = !isVirtualOnly && b.control_mode === "PhysicalLocked";
                       const isOverridden = ((overrideMask >> bit) & 1) === 1;
-                      const isPhys = isBoundPhys && (isEsp32Only || !isOverridden);
+                      const isPhys = isBoundPhys && !virtualOverrideEnabled && (isEsp32Only || !isOverridden);
                       const val = isPhys
                         ? (physicalInputsMask >> bit) & 1
                         : (virtualInputsMask >> bit) & 1;

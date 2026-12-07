@@ -75,7 +75,8 @@ pub use flash::{
     detect_frdm_flash_tool, detect_real_pythons, install_pio_toolchain,
     install_pio_with_python_exe, install_python_from_installer, isolated_pio_core_dir,
     resolve_pio_executable, resolve_system_pio_executable, run_esp32_flash,
-    run_frdm_mcxa156_flash, EspModel, FlashError, FlashTool, FrdmFlashTool, PioStatus,
+    run_frdm_mcxa156_flash, run_frdm_mcxa156_flash_with_paths, EspModel, FlashError, FlashTool,
+    FrdmFlashTool, PioStatus,
 };
 pub use fpga::{
     detect_jtag_devices, parse_openfpgaloader_detect, program_fpga_bitstream, FpgaDetectResult,

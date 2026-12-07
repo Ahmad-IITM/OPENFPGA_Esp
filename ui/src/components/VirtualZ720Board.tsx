@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lock, Unlock } from "lucide-react";
 import type { DeviceTelemetryFrame, DrcReport, TargetMode } from "../types";
 
@@ -10,6 +10,8 @@ interface VirtualZ720BoardProps {
   calibrateMode: boolean;
   mockMode?: boolean;
   targetMode?: TargetMode;
+  espModel?: string;
+  virtualOverrideEnabled?: boolean;
   onUpdateInputs: (nextMask: number) => void;
   onToggleOverrideBit?: (bit: number, nextEnabled: boolean) => void;
 }
@@ -49,13 +51,13 @@ function loadHotspots(): HotspotMap {
 }
 
 const SW_ITEMS = [
-  { key: "SW0", bit: 0, pin: "M20", peripheral: "Sw0" },
-  { key: "SW1", bit: 1, pin: "M19", peripheral: "Sw1" },
+  { key: "SW0", bit: 2, pin: "M20", peripheral: "Sw0" },
+  { key: "SW1", bit: 3, pin: "M19", peripheral: "Sw1" },
 ];
 
 const BTN_ITEMS = [
-  { key: "BTN0", bit: 2, pin: "D19", peripheral: "Btn0" },
-  { key: "BTN1", bit: 3, pin: "D20", peripheral: "Btn1" },
+  { key: "BTN0", bit: 0, pin: "D19", peripheral: "Btn0" },
+  { key: "BTN1", bit: 1, pin: "D20", peripheral: "Btn1" },
   { key: "BTN2", bit: 4, pin: "L20", peripheral: "Btn2" },
   { key: "BTN3", bit: 5, pin: "L19", peripheral: "Btn3" },
 ];
@@ -68,18 +70,34 @@ export function VirtualZ720Board({
   calibrateMode,
   mockMode = false,
   targetMode = "esp32_hil",
+  espModel = "esp32-s3-devkitc-1",
+  virtualOverrideEnabled = false,
   onUpdateInputs,
   onToggleOverrideBit,
 }: VirtualZ720BoardProps) {
   const boardRef = useRef<HTMLDivElement>(null);
   const [hotspots, setHotspots] = useState<HotspotMap>(loadHotspots);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const maskRef = useRef<number>(virtualInputsMask);
+  const holdTimersRef = useRef<Record<number, number>>({});
+  const holdUntilRef = useRef<Record<number, number>>({});
+
+  useEffect(() => {
+    maskRef.current = virtualInputsMask;
+  }, [virtualInputsMask]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(holdTimersRef.current).forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
 
   const outputsMask = telemetry?.outputs_mask ?? 0;
   const physicalInputsMask = telemetry?.physical_inputs_mask ?? 0;
   const isVirtualOnly = targetMode === "virtual_board";
-  const isEsp32Only = targetMode === "esp32_hil" && !mockMode;
-  const isMixedMode = targetMode === "esp32_hil" && mockMode;
+  const isFrdmMcxa = espModel === "frdm_mcxa156";
+  const isEsp32Only = targetMode === "esp32_hil" && !mockMode && !virtualOverrideEnabled;
+  const isMixedMode = targetMode === "esp32_hil" && (mockMode || (isFrdmMcxa && virtualOverrideEnabled));
 
   const isPhysicalBound = (peripheral: string): boolean => {
     if (isVirtualOnly || !drc) return false;
@@ -93,6 +111,8 @@ export function VirtualZ720Board({
   const isOverridden = (bit: number): boolean => ((overrideMask >> bit) & 1) === 1;
 
   const isLocked = (peripheral: string, bit: number): boolean => {
+    if (mockMode || isVirtualOnly) return false;
+    if (isFrdmMcxa) return !virtualOverrideEnabled;
     if (!isPhysicalBound(peripheral)) return false;
     if (isEsp32Only) return true;
     return !isOverridden(bit);
@@ -103,6 +123,15 @@ export function VirtualZ720Board({
     bit: number,
     gpio?: number
   ): { text: string; cls: string } => {
+    if (isFrdmMcxa && !mockMode && !isVirtualOnly) {
+      if (virtualOverrideEnabled) {
+        return { text: "VIRT OVERRIDE", cls: "border-[#0066B8] bg-[#E8F1FB] text-[#005299]" };
+      }
+      return {
+        text: gpio ? `HW LOCKED` : "BOARD CTRL",
+        cls: "border-[#B25E00] bg-[#FFF4E5] text-[#B25E00]",
+      };
+    }
     if (isPhysicalBound(peripheral)) {
       if (isMixedMode && isOverridden(bit)) {
         return { text: "VIRT · Lock HW", cls: "border-[#0066B8] bg-[#E8F1FB] text-[#005299]" };
@@ -125,24 +154,52 @@ export function VirtualZ720Board({
     if (isLocked(peripheral, bit)) {
       return ((physicalInputsMask >> bit) & 1) === 1;
     }
-    return ((virtualInputsMask >> bit) & 1) === 1;
+    const virt = ((virtualInputsMask >> bit) & 1) === 1;
+    const phys = isPhysicalBound(peripheral) && ((physicalInputsMask >> bit) & 1) === 1;
+    return virt || phys;
   };
 
   const toggleBit = (bit: number) => {
-    onUpdateInputs(virtualInputsMask ^ (1 << bit));
-  };
-
-  const setBit = (bit: number, active: boolean) => {
-    const next = active
-      ? virtualInputsMask | (1 << bit)
-      : virtualInputsMask & ~(1 << bit);
+    const next = maskRef.current ^ (1 << bit);
+    maskRef.current = next;
     onUpdateInputs(next);
   };
 
+  const setBit = (bit: number, active: boolean) => {
+    const existing = holdTimersRef.current[bit];
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      delete holdTimersRef.current[bit];
+    }
+    if (active) {
+      holdUntilRef.current[bit] = Date.now() + 140;
+      const next = maskRef.current | (1 << bit);
+      maskRef.current = next;
+      onUpdateInputs(next);
+    } else {
+      const rem = Math.max(0, (holdUntilRef.current[bit] ?? 0) - Date.now());
+      if (rem === 0) {
+        const next = maskRef.current & ~(1 << bit);
+        maskRef.current = next;
+        onUpdateInputs(next);
+      } else {
+        holdTimersRef.current[bit] = window.setTimeout(() => {
+          delete holdTimersRef.current[bit];
+          const next = maskRef.current & ~(1 << bit);
+          maskRef.current = next;
+          onUpdateInputs(next);
+        }, rem);
+      }
+    }
+  };
+
   const rgbColor = (rBit: number, gBit: number, bBit: number) => {
-    const r = ((outputsMask >> rBit) & 1) * 245;
-    const g = ((outputsMask >> gBit) & 1) * 230;
-    const b = ((outputsMask >> bBit) & 1) * 255;
+    const rBound = !!outputBindingForBit(rBit);
+    const gBound = !!outputBindingForBit(gBit);
+    const bBound = !!outputBindingForBit(bBit);
+    const r = rBound ? ((outputsMask >> rBit) & 1) * 245 : 0;
+    const g = gBound ? ((outputsMask >> gBit) & 1) * 230 : 0;
+    const b = bBound ? ((outputsMask >> bBit) & 1) * 255 : 0;
     const lit = r > 0 || g > 0 || b > 0;
     return {
       lit,
@@ -175,7 +232,7 @@ export function VirtualZ720Board({
     return { port: out.port_name, pin: b?.package_pin ?? "?", gpio: out.esp32_gpio };
   };
 
-  const ld4 = rgbColor(4, 5, 6);
+  const ld4 = rgbColor(0, 1, 2);
   const ld5 = rgbColor(7, 8, 9);
 
   return (
@@ -194,12 +251,13 @@ export function VirtualZ720Board({
           className="h-full w-full object-contain"
         />
 
-        {/* Green LEDs LD0-LD3 */}
+        {/* Green LEDs LD0-LD3 (canonical output bits 3..6) */}
         {[0, 1, 2, 3].map((idx) => {
+          const outBit = idx + 3;
           const key = `LD${idx}`;
           const pos = hotspots[key];
-          const lit = ((outputsMask >> idx) & 1) === 1;
-          const info = z720PinForOutputBit(idx);
+          const info = z720PinForOutputBit(outBit);
+          const lit = !!info && ((outputsMask >> outBit) & 1) === 1;
           const tooltip = info
             ? `${info.port} · ${info.pin} · GPIO${info.gpio} · ${lit ? "HIGH" : "LOW"}`
             : `${key} · Unmapped · ${lit ? "HIGH" : "LOW"}`;

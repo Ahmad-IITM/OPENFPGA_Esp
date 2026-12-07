@@ -263,6 +263,10 @@ pub fn validate_statements_with_mode(
                             entry.peripheral.direction(),
                             Some(entry.peripheral),
                         )
+                    } else if normalized_pin.eq_ignore_ascii_case("K19") {
+                        (43, PinDirection::Input, None)
+                    } else if normalized_pin.eq_ignore_ascii_case("K18") {
+                        (44, PinDirection::Input, None)
                     } else if let Some(gpio) = parse_direct_gpio(&normalized_pin) {
                         match classify_esp32_gpio(gpio) {
                             Esp32GpioClass::Safe => (gpio, PinDirection::Output, None),
@@ -327,12 +331,15 @@ pub fn validate_statements_with_mode(
 
                 let bit_index = match virtual_peripheral {
                     Some(vp) => vp.bit_index(),
-                    None if direction == PinDirection::Output => {
-                        let bit = next_custom_out_bit;
-                        next_custom_out_bit = next_custom_out_bit.saturating_add(1);
-                        Some(bit)
-                    }
-                    None => None,
+                    None => crate::board::canonical_pin_bit_index(&normalized_pin).or_else(|| {
+                        if direction == PinDirection::Output {
+                            let bit = next_custom_out_bit;
+                            next_custom_out_bit = next_custom_out_bit.saturating_add(1);
+                            Some(bit)
+                        } else {
+                            None
+                        }
+                    }),
                 };
 
                 if direction == PinDirection::Output {

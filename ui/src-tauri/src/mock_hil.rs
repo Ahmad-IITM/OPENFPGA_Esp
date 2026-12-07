@@ -156,20 +156,9 @@ impl MockHilDeviceStream {
                 }
             }
 
-            let btn_bits = (self.virtual_inputs >> 2) & 0x0F;
-            let mut raw = if ctx.top_module == "z720_blinky" {
-                let chaser_bit = 1u16 << self.chaser_phase;
-                let mut m: u16 = chaser_bit | btn_bits;
-                if (self.virtual_inputs & (1 << 0)) != 0 {
-                    m |= (1 << 5) | (1 << 6);
-                } else {
-                    m |= 1 << 4;
-                }
-                if (self.virtual_inputs & (1 << 1)) != 0 {
-                    m |= 1 << 8;
-                }
-                m
-            } else if !ctx.hdl_source.trim().is_empty() && !ctx.output_port_bits.is_empty() {
+            // Strictly evaluate loaded RTL against .xdc port bindings (no hardcoded switch->LED fallback)
+            let mut raw = 0u16;
+            if !ctx.hdl_source.trim().is_empty() && !ctx.output_port_bits.is_empty() {
                 let mut inputs = HashMap::new();
                 for (port_name, bit_idx) in &ctx.input_port_bits {
                     let v = ((self.virtual_inputs >> bit_idx) & 1) as u32;
@@ -180,32 +169,17 @@ impl MockHilDeviceStream {
                     &ctx.file_ext,
                     &inputs,
                 );
-                let mut hdl_out = 0u16;
-                let mut matched_any = false;
                 for (port_name, bit_idx) in &ctx.output_port_bits {
                     if let Some(&v) = evaluated
                         .get(port_name)
                         .or_else(|| evaluated.get(&port_name.to_ascii_lowercase()))
                     {
-                        matched_any = true;
                         if (v & 1) == 1 {
-                            hdl_out |= 1u16 << bit_idx;
+                            raw |= 1u16 << bit_idx;
                         }
                     }
                 }
-                if matched_any {
-                    hdl_out
-                } else {
-                    let sw0_bit = self.virtual_inputs & 1;
-                    let sw1_bit = (self.virtual_inputs >> 1) & 1;
-                    btn_bits | sw0_bit | (sw1_bit << 1) | (sw0_bit << 5) | (sw1_bit << 8)
-                }
-            } else {
-                // Non-blinky fallback when no HDL source is loaded
-                let sw0_bit = self.virtual_inputs & 1;
-                let sw1_bit = (self.virtual_inputs >> 1) & 1;
-                btn_bits | sw0_bit | (sw1_bit << 1) | (sw0_bit << 5) | (sw1_bit << 8)
-            };
+            }
 
             raw &= ctx.mapped_output_bits;
             raw
@@ -299,10 +273,10 @@ end architecture;
         )));
         let mut stream = MockHilDeviceStream::new(ctx);
 
-        // a=1, b=0 -> c=0
+        // a=1 (M20=bit 2), b=0 (M19=bit 3) -> c=0 (R14=out bit 3)
         stream.handle_packet(Packet::HostInputFrame(HostInputFrame {
             seq: 1,
-            virtual_inputs_mask: 0b01,
+            virtual_inputs_mask: 1 << 2,
             clock_control: ClockControl::Run,
             target_hz: 1_000_000,
         }));
@@ -312,12 +286,12 @@ end architecture;
         let Packet::DeviceTelemetryFrame(f1) = decode_frame(&raw1).unwrap() else {
             panic!("expected telemetry frame");
         };
-        assert_eq!(f1.outputs_mask & 1, 0);
+        assert_eq!((f1.outputs_mask >> 3) & 1, 0);
 
-        // a=1, b=1 -> c=1 (LD0 high)
+        // a=1 (bit 2), b=1 (bit 3) -> c=1 (LD0 high = bit 3)
         stream.handle_packet(Packet::HostInputFrame(HostInputFrame {
             seq: 2,
-            virtual_inputs_mask: 0b11,
+            virtual_inputs_mask: (1 << 2) | (1 << 3),
             clock_control: ClockControl::Run,
             target_hz: 1_000_000,
         }));
@@ -327,6 +301,6 @@ end architecture;
         let Packet::DeviceTelemetryFrame(f2) = decode_frame(&raw2).unwrap() else {
             panic!("expected telemetry frame");
         };
-        assert_eq!(f2.outputs_mask & 1, 1);
+        assert_eq!((f2.outputs_mask >> 3) & 1, 1);
     }
 }

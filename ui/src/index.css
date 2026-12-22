@@ -1,13 +1,252 @@
 @import "tailwindcss";
 
+@theme {
+  --color-inst-void: #07090d;
+  --color-inst-well: #090d12;
+  --color-inst-chassis: #0f1318;
+  --color-inst-surface: #151a22;
+  --color-inst-raised: #1c222c;
+  --color-inst-elevated: #232b37;
+  --color-inst-hairline: #28313f;
+  --color-inst-rim: #3a4658;
+  --color-inst-ink: #e6ecf2;
+  --color-inst-muted: #8b98a8;
+  --color-inst-dim: #5c6878;
+  --color-inst-cyan: #0ea5e9;
+  --color-inst-cyan-bright: #38bdf8;
+  --color-inst-green: #22c55e;
+  --color-inst-amber: #f59e0b;
+  --color-inst-red: #ef4444;
+  --color-inst-teal: #14b8a6;
+}
+
+/* ==========================================================================
+   Theme Tokens: Dark (Default Anodized Instrument) & Light (Studio)
+   ========================================================================== */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --inst-void: #07090d;
+  --inst-bg: #0b0e12;
+  --inst-well: #090d12;
+  --inst-chassis: #0f1318;
+  --inst-chassis-top: #161c24;
+  --inst-chassis-bot: #10141a;
+  --inst-toolbar-top: #1f2631;
+  --inst-toolbar-bot: #161b23;
+  --inst-panel-top: #171d26;
+  --inst-panel-bot: #12171f;
+  --inst-surface: #131820;
+  --inst-raised: #1a212b;
+  --inst-elevated: #232b37;
+  --inst-hover: #1b222c;
+  --inst-row-hover: #131a24;
+  --inst-row-div: #171e28;
+  --inst-readout-bg: #070a0e;
+
+  --inst-hairline: #28313f;
+  --inst-hairline-soft: #1e2632;
+  --inst-rim: #3a4658;
+
+  --inst-ink-strong: #f1f5f9;
+  --inst-ink: #e6ecf2;
+  --inst-ink-body: #cbd5e1;
+  --inst-muted: #8b98a8;
+  --inst-dim: #64748b;
+
+  --inst-btn-top: #252e3c;
+  --inst-btn-bot: #1a212b;
+  --inst-btn-hover-top: #2c3747;
+  --inst-btn-hover-bot: #202834;
+  --inst-btn-border: #323e4f;
+  --inst-btn-border-hover: #46556b;
+  --inst-btn-fg: #d7e0ea;
+  --inst-btn-fg-hover: #f3f7fb;
+
+  --inst-accent: #0ea5e9;
+  --inst-accent-text: #38bdf8;
+  --inst-accent-soft: rgba(14, 165, 233, 0.14);
+  --inst-accent-border: rgba(14, 165, 233, 0.45);
+  --inst-accent-badge: #7dd3fc;
+
+  --inst-ok: #22c55e;
+  --inst-ok-text: #4ade80;
+  --inst-ok-badge: #86efac;
+  --inst-ok-soft: rgba(34, 197, 94, 0.12);
+  --inst-ok-border: rgba(34, 197, 94, 0.4);
+
+  --inst-warn: #f59e0b;
+  --inst-warn-text: #fbbf24;
+  --inst-warn-badge: #fcd34d;
+  --inst-warn-soft: rgba(245, 158, 11, 0.12);
+  --inst-warn-border: rgba(245, 158, 11, 0.4);
+  --inst-warn-panel: #1f180d;
+
+  --inst-err: #ef4444;
+  --inst-err-text: #f87171;
+  --inst-err-badge: #fca5a5;
+  --inst-err-soft: rgba(239, 68, 68, 0.14);
+  --inst-err-border: rgba(239, 68, 68, 0.42);
+  --inst-err-panel: #1f0f12;
+
+  --inst-teal: #14b8a6;
+  --inst-teal-text: #2dd4bf;
+  --inst-teal-soft: rgba(20, 184, 166, 0.14);
+  --inst-teal-border: rgba(20, 184, 166, 0.42);
+
+  --inst-bevel-hi: rgba(255, 255, 255, 0.06);
+  --inst-bevel-lo: rgba(0, 0, 0, 0.65);
+  --inst-shadow-chassis: 0 10px 28px rgba(0, 0, 0, 0.55);
+  --inst-shadow-toolbar: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --inst-shadow-well: inset 0 2px 6px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255, 255, 255, 0.025), 0 1px 0 rgba(255, 255, 255, 0.04);
+  --inst-shadow-readout: inset 0 1px 4px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.05);
+  --inst-shadow-btn: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.45);
+
+  --inst-pcb-top: #10151c;
+  --inst-pcb-bot: #090c10;
+  --inst-pcb-border: #2c3747;
+  --inst-pcb-glow: rgba(56, 189, 248, 0.05);
+
+  --inst-scrollbar-track: #0b0e12;
+  --inst-scrollbar-border: #1b222c;
+  --inst-scrollbar-thumb: #2b3544;
+  --inst-scrollbar-thumb-hover: #3d4b5f;
+
+  --code-bg: #0c1016;
+  --code-gutter-bg: #11161e;
+  --code-gutter-fg: #64748b;
+  --code-fg: #e2e8f0;
+  --code-caret: #38bdf8;
+  --code-comment: #6e7f91;
+  --code-kw: #38bdf8;
+  --code-type: #2dd4bf;
+  --code-str: #4ade80;
+  --code-num: #fbbf24;
+  --code-active-line: rgba(14, 165, 233, 0.09);
+  --code-sel: rgba(14, 165, 233, 0.28);
+
+  --osc-bg: #04070a;
+  --osc-grid: rgba(34, 197, 94, 0.045);
+  --osc-border: rgba(34, 197, 94, 0.1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --inst-void: #e2e8f0;
+  --inst-bg: #edf1f5;
+  --inst-well: #ffffff;
+  --inst-chassis: #f4f6f9;
+  --inst-chassis-top: #f8fafc;
+  --inst-chassis-bot: #edf1f5;
+  --inst-toolbar-top: #f5f7fa;
+  --inst-toolbar-bot: #e6ebf1;
+  --inst-panel-top: #fafbfd;
+  --inst-panel-bot: #eef2f6;
+  --inst-surface: #ffffff;
+  --inst-raised: #f1f5f9;
+  --inst-elevated: #e2e8f0;
+  --inst-hover: #e8eef5;
+  --inst-row-hover: #f1f6fc;
+  --inst-row-div: #e5eaf0;
+  --inst-readout-bg: #f8fafc;
+
+  --inst-hairline: #cbd5e1;
+  --inst-hairline-soft: #dde4ec;
+  --inst-rim: #94a3b8;
+
+  --inst-ink-strong: #0f172a;
+  --inst-ink: #1e293b;
+  --inst-ink-body: #334155;
+  --inst-muted: #526277;
+  --inst-dim: #64748b;
+
+  --inst-btn-top: #ffffff;
+  --inst-btn-bot: #eef2f6;
+  --inst-btn-hover-top: #f8fafc;
+  --inst-btn-hover-bot: #e2e8f0;
+  --inst-btn-border: #cbd5e1;
+  --inst-btn-border-hover: #94a3b8;
+  --inst-btn-fg: #1e293b;
+  --inst-btn-fg-hover: #0f172a;
+
+  --inst-accent: #0284c7;
+  --inst-accent-text: #0369a1;
+  --inst-accent-soft: #e0f2fe;
+  --inst-accent-border: #7dd3fc;
+  --inst-accent-badge: #0369a1;
+
+  --inst-ok: #16a34a;
+  --inst-ok-text: #15803d;
+  --inst-ok-badge: #166534;
+  --inst-ok-soft: #dcfce7;
+  --inst-ok-border: #86efac;
+
+  --inst-warn: #d97706;
+  --inst-warn-text: #b45309;
+  --inst-warn-badge: #92400e;
+  --inst-warn-soft: #fef3c7;
+  --inst-warn-border: #fcd34d;
+  --inst-warn-panel: #fffbeb;
+
+  --inst-err: #dc2626;
+  --inst-err-text: #b91c1c;
+  --inst-err-badge: #991b1b;
+  --inst-err-soft: #fee2e2;
+  --inst-err-border: #fca5a5;
+  --inst-err-panel: #fef2f2;
+
+  --inst-teal: #0d9488;
+  --inst-teal-text: #0f766e;
+  --inst-teal-soft: #ccfbf1;
+  --inst-teal-border: #5eead4;
+
+  --inst-bevel-hi: rgba(255, 255, 255, 0.9);
+  --inst-bevel-lo: rgba(15, 23, 42, 0.08);
+  --inst-shadow-chassis: 0 6px 20px rgba(15, 23, 42, 0.12);
+  --inst-shadow-toolbar: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --inst-shadow-well: inset 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 0 rgba(255, 255, 255, 0.8);
+  --inst-shadow-readout: inset 0 1px 2px rgba(15, 23, 42, 0.08), 0 1px 0 rgba(255, 255, 255, 0.9);
+  --inst-shadow-btn: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 2px rgba(15, 23, 42, 0.08);
+
+  --inst-pcb-top: #e8eef4;
+  --inst-pcb-bot: #d8e1eb;
+  --inst-pcb-border: #b8c4d4;
+  --inst-pcb-glow: rgba(2, 132, 199, 0.05);
+
+  --inst-scrollbar-track: #edf1f5;
+  --inst-scrollbar-border: #d8e0ea;
+  --inst-scrollbar-thumb: #b8c4d2;
+  --inst-scrollbar-thumb-hover: #94a3b8;
+
+  --code-bg: #ffffff;
+  --code-gutter-bg: #f1f5f9;
+  --code-gutter-fg: #64748b;
+  --code-fg: #1e293b;
+  --code-caret: #0f172a;
+  --code-comment: #64748b;
+  --code-kw: #005cc5;
+  --code-type: #0f766e;
+  --code-str: #15803d;
+  --code-num: #b45309;
+  --code-active-line: rgba(2, 132, 199, 0.08);
+  --code-sel: rgba(2, 132, 199, 0.22);
+
+  /* Keep oscilloscope display crisp high-contrast dark in both themes */
+  --osc-bg: #07100c;
+  --osc-grid: rgba(34, 197, 94, 0.06);
+  --osc-border: rgba(15, 23, 42, 0.28);
+}
+
 @layer base {
   html,
   body,
   #root {
     height: 100%;
     margin: 0;
-    background-color: #f0f0f0;
-    color: #1e1e1e;
+    background-color: var(--inst-bg);
+    color: var(--inst-ink);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     font-size: 13px;
     -webkit-font-smoothing: antialiased;
@@ -18,6 +257,7 @@
   textarea,
   .font-mono {
     font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+    font-variant-numeric: tabular-nums;
   }
 
   ::-webkit-scrollbar {
@@ -26,15 +266,452 @@
   }
 
   ::-webkit-scrollbar-track {
-    background: #f0f0f0;
+    background: var(--inst-scrollbar-track);
+    border-left: 1px solid var(--inst-scrollbar-border);
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #c8cdd2;
-    border-radius: 2px;
+    background: var(--inst-scrollbar-thumb);
+    border: 1px solid var(--inst-scrollbar-track);
+    border-radius: 3px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #9aa2aa;
+    background: var(--inst-scrollbar-thumb-hover);
   }
+
+  ::-webkit-scrollbar-corner {
+    background: var(--inst-scrollbar-track);
+  }
+}
+
+@layer components {
+  /* Outer anodized instrument bezel */
+  .inst-chassis {
+    background: linear-gradient(180deg, var(--inst-chassis-top) 0%, var(--inst-chassis-bot) 100%);
+    border: 1px solid var(--inst-hairline);
+    box-shadow:
+      inset 0 1px 0 var(--inst-bevel-hi),
+      inset 0 -1px 0 var(--inst-bevel-lo),
+      var(--inst-shadow-chassis);
+  }
+
+  /* Header / toolbar machined strip */
+  .inst-toolbar {
+    background: linear-gradient(180deg, var(--inst-toolbar-top) 0%, var(--inst-toolbar-bot) 100%);
+    border-bottom: 1px solid var(--inst-hairline);
+    box-shadow:
+      inset 0 1px 0 var(--inst-bevel-hi),
+      var(--inst-shadow-toolbar);
+  }
+
+  /* Recessed inner panel well */
+  .inst-well {
+    background-color: var(--inst-well);
+    border: 1px solid var(--inst-hairline-soft);
+    box-shadow: var(--inst-shadow-well);
+  }
+
+  /* Layered metallic sub-panel */
+  .inst-panel {
+    background: linear-gradient(180deg, var(--inst-panel-top) 0%, var(--inst-panel-bot) 100%);
+    border: 1px solid var(--inst-hairline);
+    box-shadow:
+      inset 0 1px 0 var(--inst-bevel-hi),
+      var(--inst-shadow-toolbar);
+  }
+
+  /* Recessed digital readout bezel */
+  .inst-readout {
+    background: var(--inst-readout-bg);
+    border: 1px solid var(--inst-hairline);
+    box-shadow: var(--inst-shadow-readout);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Tactile beveled instrument pushbutton */
+  .inst-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    border-radius: 4px;
+    border: 1px solid var(--inst-btn-border);
+    background: linear-gradient(180deg, var(--inst-btn-top) 0%, var(--inst-btn-bot) 100%);
+    color: var(--inst-btn-fg);
+    box-shadow: var(--inst-shadow-btn);
+    transition:
+      background 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease,
+      box-shadow 120ms ease,
+      transform 60ms ease;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .inst-btn:hover:not(:disabled) {
+    background: linear-gradient(180deg, var(--inst-btn-hover-top) 0%, var(--inst-btn-hover-bot) 100%);
+    border-color: var(--inst-btn-border-hover);
+    color: var(--inst-btn-fg-hover);
+  }
+
+  .inst-btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25);
+  }
+
+  .inst-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .inst-btn-cyan {
+    border-color: #0284c7;
+    background: linear-gradient(180deg, #0b4f75 0%, #083956 100%);
+    color: #bae6fd;
+    box-shadow:
+      inset 0 1px 0 rgba(125, 211, 252, 0.28),
+      0 0 8px rgba(14, 165, 233, 0.2);
+  }
+
+  .inst-btn-cyan:hover:not(:disabled) {
+    border-color: #38bdf8;
+    background: linear-gradient(180deg, #0c5d8a 0%, #094568 100%);
+    color: #e0f2fe;
+  }
+
+  :root[data-theme="light"] .inst-btn-cyan {
+    border-color: #0284c7;
+    background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+    color: #ffffff;
+    box-shadow: 0 1px 2px rgba(2, 132, 199, 0.25);
+  }
+
+  :root[data-theme="light"] .inst-btn-cyan:hover:not(:disabled) {
+    background: linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
+    color: #ffffff;
+  }
+
+  .inst-btn-green {
+    border-color: #16a34a;
+    background: linear-gradient(180deg, #14532d 0%, #0d3a20 100%);
+    color: #bbf7d0;
+    box-shadow:
+      inset 0 1px 0 rgba(134, 239, 172, 0.28),
+      0 0 8px rgba(34, 197, 94, 0.22);
+  }
+
+  .inst-btn-green:hover:not(:disabled) {
+    border-color: #22c55e;
+    background: linear-gradient(180deg, #166534 0%, #114726 100%);
+    color: #dcfce7;
+  }
+
+  :root[data-theme="light"] .inst-btn-green {
+    border-color: #16a34a;
+    background: linear-gradient(180deg, #dcfce7 0%, #bbf7d0 100%);
+    color: #14532d;
+    box-shadow: 0 1px 2px rgba(22, 163, 74, 0.16);
+  }
+
+  :root[data-theme="light"] .inst-btn-green:hover:not(:disabled) {
+    background: linear-gradient(180deg, #bbf7d0 0%, #86efac 100%);
+    color: #14532d;
+  }
+
+  .inst-btn-amber {
+    border-color: #d97706;
+    background: linear-gradient(180deg, #5c3208 0%, #422205 100%);
+    color: #fde68a;
+    box-shadow:
+      inset 0 1px 0 rgba(252, 211, 77, 0.25),
+      0 0 8px rgba(245, 158, 11, 0.2);
+  }
+
+  .inst-btn-amber:hover:not(:disabled) {
+    border-color: #f59e0b;
+    background: linear-gradient(180deg, #713f0a 0%, #522b06 100%);
+    color: #fef3c7;
+  }
+
+  :root[data-theme="light"] .inst-btn-amber {
+    border-color: #d97706;
+    background: linear-gradient(180deg, #fef3c7 0%, #fde68a 100%);
+    color: #78350f;
+    box-shadow: 0 1px 2px rgba(217, 119, 6, 0.16);
+  }
+
+  :root[data-theme="light"] .inst-btn-amber:hover:not(:disabled) {
+    background: linear-gradient(180deg, #fde68a 0%, #fcd34d 100%);
+    color: #78350f;
+  }
+
+  .inst-btn-teal {
+    border-color: #0d9488;
+    background: linear-gradient(180deg, #0f4c4a 0%, #0a3534 100%);
+    color: #99f6e4;
+    box-shadow:
+      inset 0 1px 0 rgba(94, 234, 212, 0.26),
+      0 0 8px rgba(20, 184, 166, 0.2);
+  }
+
+  .inst-btn-teal:hover:not(:disabled) {
+    border-color: #2dd4bf;
+    background: linear-gradient(180deg, #115e59 0%, #0d423f 100%);
+    color: #ccfbf1;
+  }
+
+  :root[data-theme="light"] .inst-btn-teal {
+    border-color: #0d9488;
+    background: linear-gradient(180deg, #ccfbf1 0%, #99f6e4 100%);
+    color: #115e59;
+    box-shadow: 0 1px 2px rgba(13, 148, 136, 0.16);
+  }
+
+  :root[data-theme="light"] .inst-btn-teal:hover:not(:disabled) {
+    background: linear-gradient(180deg, #99f6e4 0%, #5eead4 100%);
+    color: #115e59;
+  }
+
+  .inst-btn-red {
+    border-color: #dc2626;
+    background: linear-gradient(180deg, #5f1414 0%, #410c0c 100%);
+    color: #fecaca;
+    box-shadow:
+      inset 0 1px 0 rgba(252, 165, 165, 0.24),
+      0 0 8px rgba(239, 68, 68, 0.2);
+  }
+
+  .inst-btn-red:hover:not(:disabled) {
+    border-color: #ef4444;
+    background: linear-gradient(180deg, #761919 0%, #531010 100%);
+    color: #fee2e2;
+  }
+
+  :root[data-theme="light"] .inst-btn-red {
+    border-color: #dc2626;
+    background: linear-gradient(180deg, #fee2e2 0%, #fecaca 100%);
+    color: #991b1b;
+    box-shadow: 0 1px 2px rgba(220, 38, 38, 0.16);
+  }
+
+  :root[data-theme="light"] .inst-btn-red:hover:not(:disabled) {
+    background: linear-gradient(180deg, #fecaca 0%, #fca5a5 100%);
+    color: #7f1d1d;
+  }
+
+  /* Tactile recessed select/input controls */
+  .inst-input {
+    border-radius: 3px;
+    border: 1px solid var(--inst-hairline);
+    background-color: var(--inst-well);
+    color: var(--inst-ink);
+    box-shadow: var(--inst-shadow-readout);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .inst-input:focus {
+    outline: none;
+    border-color: var(--inst-accent);
+    box-shadow:
+      var(--inst-shadow-readout),
+      0 0 0 1px var(--inst-accent-border);
+  }
+
+  .inst-input option {
+    background-color: var(--inst-surface);
+    color: var(--inst-ink);
+  }
+
+  /* Hardware LED lenses with specular reflection and bloom */
+  .inst-led-dot {
+    border-radius: 9999px;
+    border: 1px solid rgba(0, 0, 0, 0.7);
+    box-shadow:
+      inset 0 1px 2px rgba(255, 255, 255, 0.28),
+      inset 0 -1px 2px rgba(0, 0, 0, 0.6);
+  }
+
+  .inst-led-green-on {
+    background: radial-gradient(circle at 32% 30%, #dcfce7 0%, #22c55e 42%, #14532d 100%);
+    border-color: #4ade80;
+    box-shadow:
+      inset 0 1px 2px rgba(255, 255, 255, 0.65),
+      0 0 6px rgba(34, 197, 94, 0.9),
+      0 0 16px rgba(34, 197, 94, 0.52),
+      0 0 28px rgba(34, 197, 94, 0.22);
+  }
+
+  .inst-led-off {
+    background: radial-gradient(circle at 35% 30%, #2f3a4a 0%, #161d27 58%, #0a0e14 100%);
+    border-color: #2f3b4c;
+    box-shadow:
+      inset 0 1px 2px rgba(255, 255, 255, 0.14),
+      inset 0 -2px 3px rgba(0, 0, 0, 0.75);
+  }
+
+  /* Subtle recessed PCB bezel texture */
+  .inst-pcb-bezel {
+    background:
+      radial-gradient(circle at 50% 0%, var(--inst-pcb-glow), transparent 62%),
+      linear-gradient(180deg, var(--inst-pcb-top) 0%, var(--inst-pcb-bot) 100%);
+    border: 1px solid var(--inst-pcb-border);
+    box-shadow:
+      inset 0 1px 0 var(--inst-bevel-hi),
+      inset 0 -2px 8px var(--inst-bevel-lo),
+      var(--inst-shadow-chassis);
+  }
+
+  /* Oscilloscope graticule subtle background (high-contrast bench CRT in both modes) */
+  .osc-well {
+    background-color: var(--osc-bg);
+    background-image:
+      linear-gradient(var(--osc-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--osc-grid) 1px, transparent 1px);
+    background-size: 40px 36px;
+    box-shadow:
+      inset 0 3px 10px rgba(0, 0, 0, 0.85),
+      inset 0 0 0 1px var(--osc-border);
+  }
+
+  /* Compact industrial corner fastener screw */
+  .inst-screw {
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    background: radial-gradient(circle at 35% 32%, #64748b 0%, #28313f 65%, #0e1218 100%);
+    border: 1px solid #090c10;
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.22),
+      0 1px 1px rgba(255, 255, 255, 0.08);
+  }
+}
+
+/* ==========================================================================
+   Light-mode adaptive overrides for legacy hardcoded dark surfaces
+   (keeps App.tsx banner/tabs and VirtualBoardWindow crisp even without editing)
+   ========================================================================== */
+:root[data-theme="light"] .bg-\[\#0F1318\],
+:root[data-theme="light"] .bg-\[\#10141A\],
+:root[data-theme="light"] .bg-\[\#0B0E12\] {
+  background-color: var(--inst-chassis);
+}
+
+:root[data-theme="light"] .bg-\[\#0B0F14\],
+:root[data-theme="light"] .bg-\[\#0D1117\] {
+  background-color: var(--inst-well);
+}
+
+:root[data-theme="light"] .bg-\[\#131820\],
+:root[data-theme="light"] .bg-\[\#141A23\] {
+  background-color: var(--inst-raised);
+}
+
+:root[data-theme="light"] .border-\[\#28313F\],
+:root[data-theme="light"] .border-\[\#25303F\],
+:root[data-theme="light"] .border-\[\#1E2632\] {
+  border-color: var(--inst-hairline);
+}
+
+:root[data-theme="light"] .text-\[\#E6ECF2\],
+:root[data-theme="light"] .text-\[\#F1F5F9\],
+:root[data-theme="light"] .text-\[\#C7D2DE\] {
+  color: var(--inst-ink);
+}
+
+:root[data-theme="light"] .text-\[\#CBD5E1\],
+:root[data-theme="light"] .text-\[\#B8C4D2\],
+:root[data-theme="light"] .text-\[\#D7E0EA\] {
+  color: var(--inst-ink-body);
+}
+
+:root[data-theme="light"] .text-\[\#8B98A8\],
+:root[data-theme="light"] .text-\[\#94A3B8\],
+:root[data-theme="light"] .text-\[\#7D8C9F\] {
+  color: var(--inst-muted);
+}
+
+:root[data-theme="light"] .bg-\[\#0D1219\] {
+  background-color: var(--inst-raised);
+}
+
+:root[data-theme="light"] .bg-\[\#1C1509\],
+:root[data-theme="light"] .bg-\[\#1F180D\] {
+  background-color: var(--inst-warn-panel);
+}
+
+:root[data-theme="light"] .bg-\[\#1F0F12\] {
+  background-color: var(--inst-err-panel);
+}
+
+:root[data-theme="light"] .border-\[\#18202B\],
+:root[data-theme="light"] .border-\[\#171E28\],
+:root[data-theme="light"] .border-\[\#141A23\],
+:root[data-theme="light"] .border-\[\#131922\] {
+  border-color: var(--inst-row-div);
+}
+
+:root[data-theme="light"] .divide-\[\#171E28\] > :not(:last-child) {
+  border-color: var(--inst-row-div);
+}
+
+:root[data-theme="light"] .hover\:bg-\[\#131A24\]:hover,
+:root[data-theme="light"] .hover\:bg-\[\#161E29\]:hover,
+:root[data-theme="light"] .hover\:bg-\[\#19212D\]:hover,
+:root[data-theme="light"] .hover\:bg-\[\#121821\]:hover {
+  background-color: var(--inst-row-hover);
+}
+
+:root[data-theme="light"] .from-\[\#1A212B\].to-\[\#141A23\] {
+  background-image: linear-gradient(180deg, var(--inst-panel-top) 0%, var(--inst-panel-bot) 100%);
+}
+
+:root[data-theme="light"] .text-\[\#38BDF8\],
+:root[data-theme="light"] .text-\[\#7DD3FC\] {
+  color: var(--inst-accent-text);
+}
+
+:root[data-theme="light"] .text-\[\#4ADE80\],
+:root[data-theme="light"] .text-\[\#86EFAC\] {
+  color: var(--inst-ok-text);
+}
+
+:root[data-theme="light"] .text-\[\#FCD34D\],
+:root[data-theme="light"] .text-\[\#FBBF24\],
+:root[data-theme="light"] .text-\[\#FDE68A\],
+:root[data-theme="light"] .text-\[\#E7C988\] {
+  color: var(--inst-warn-text);
+}
+
+:root[data-theme="light"] .text-\[\#FCA5A5\],
+:root[data-theme="light"] .text-\[\#F87171\] {
+  color: var(--inst-err-text);
+}
+
+/* Preserve crisp light typography inside the always-dark oscilloscope CRT well */
+:root[data-theme="light"] .osc-well .text-\[\#E6ECF2\],
+:root[data-theme="light"] .osc-well .text-\[\#F1F5F9\] {
+  color: #e6ecf2;
+}
+
+:root[data-theme="light"] .osc-well .text-\[\#8B98A8\],
+:root[data-theme="light"] .osc-well .text-\[\#94A3B8\] {
+  color: #94a3b8;
+}
+
+:root[data-theme="light"] .osc-well .text-\[\#38BDF8\] {
+  color: #38bdf8;
+}
+
+:root[data-theme="light"] .osc-well .inst-btn-cyan {
+  border-color: #0284c7;
+  background: linear-gradient(180deg, #0b4f75 0%, #083956 100%);
+  color: #bae6fd;
+}
+
+:root[data-theme="light"] .osc-well .inst-btn-green {
+  border-color: #16a34a;
+  background: linear-gradient(180deg, #14532d 0%, #0d3a20 100%);
+  color: #bbf7d0;
 }

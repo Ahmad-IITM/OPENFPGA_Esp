@@ -75,15 +75,15 @@ function highlightLine(line: string, lang: LangMode): string {
       const tok = m[0];
       const lower = tok.toLowerCase();
       if (tok.startsWith("--")) {
-        out += `<span style="color:#6A737D;font-style:italic">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-comment);font-style:italic">${escapeHtml(tok)}</span>`;
       } else if (tok.startsWith('"') || tok.startsWith("'")) {
-        out += `<span style="color:#0B6A0B">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-str)">${escapeHtml(tok)}</span>`;
       } else if (VHDL_KW.has(lower)) {
-        out += `<span style="color:#005CC5">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-kw)">${escapeHtml(tok)}</span>`;
       } else if (VHDL_TYPES.has(lower)) {
-        out += `<span style="color:#6F42C1">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-type)">${escapeHtml(tok)}</span>`;
       } else if (/^\d+$/.test(tok)) {
-        out += `<span style="color:#B45309">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-num)">${escapeHtml(tok)}</span>`;
       } else {
         out += escapeHtml(tok);
       }
@@ -102,13 +102,13 @@ function highlightLine(line: string, lang: LangMode): string {
       if (idx > last) out += escapeHtml(line.slice(last, idx));
       const tok = m[0];
       if (tok.startsWith("//") || tok.startsWith("/*")) {
-        out += `<span style="color:#6A737D;font-style:italic">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-comment);font-style:italic">${escapeHtml(tok)}</span>`;
       } else if (tok.startsWith('"') || /^\d+'[bBhHdDoO]/.test(tok)) {
-        out += `<span style="color:#0B6A0B">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-str)">${escapeHtml(tok)}</span>`;
       } else if (VERILOG_KW.has(tok)) {
-        out += `<span style="color:#005CC5">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-kw)">${escapeHtml(tok)}</span>`;
       } else if (/^\d+$/.test(tok)) {
-        out += `<span style="color:#B45309">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-num)">${escapeHtml(tok)}</span>`;
       } else {
         out += escapeHtml(tok);
       }
@@ -127,11 +127,11 @@ function highlightLine(line: string, lang: LangMode): string {
       if (idx > last) out += escapeHtml(line.slice(last, idx));
       const tok = m[0];
       if (tok.startsWith("#")) {
-        out += `<span style="color:#6A737D;font-style:italic">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-comment);font-style:italic">${escapeHtml(tok)}</span>`;
       } else if (XDC_KW.has(tok.toLowerCase())) {
-        out += `<span style="color:#005CC5">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-kw)">${escapeHtml(tok)}</span>`;
       } else if (/^\d/.test(tok)) {
-        out += `<span style="color:#B45309">${escapeHtml(tok)}</span>`;
+        out += `<span style="color:var(--code-num)">${escapeHtml(tok)}</span>`;
       } else {
         out += escapeHtml(tok);
       }
@@ -248,13 +248,13 @@ export function CodeEditor({
   }, [jumpRequest]);
 
   return (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full flex-col bg-[var(--code-bg)] text-[var(--code-fg)]">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Vivado-Style Left Line Number & Diagnostic Gutter */}
+        {/* Left Line Number & Diagnostic Gutter */}
         <div
           ref={gutterRef}
           aria-hidden="true"
-          className="w-12 shrink-0 select-none overflow-hidden border-r border-[#E6E8EB] bg-[#F8F9FA] py-[10px] text-right font-mono text-[11px] leading-[20px] text-[#7A828C]"
+          className="w-12 shrink-0 select-none overflow-hidden border-r border-[var(--inst-hairline-soft)] bg-[var(--code-gutter-bg)] py-[10px] text-right font-mono text-[11px] leading-[20px] text-[var(--code-gutter-fg)]"
         >
           {lines.map((_, idx) => {
             const lineNum = idx + 1;
@@ -265,7 +265,9 @@ export function CodeEditor({
                 key={idx}
                 title={diag?.message}
                 className={`flex h-[20px] items-center justify-end gap-1 pr-2 ${
-                  isActive ? "bg-[#E8F1FB] font-semibold text-[#0066B8]" : ""
+                  isActive
+                    ? "bg-[var(--inst-accent-soft)] font-semibold text-[var(--inst-accent-text)]"
+                    : ""
                 }`}
               >
                 {diag && (
@@ -282,7 +284,7 @@ export function CodeEditor({
         </div>
 
         {/* Main Code Surface */}
-        <div className="relative min-w-0 flex-1 overflow-hidden bg-white">
+        <div className="relative min-w-0 flex-1 overflow-hidden bg-[var(--code-bg)]">
           {/* Background Line Highlights (Active Line + Errors/Warnings) */}
           <div
             ref={bgRef}
@@ -295,12 +297,12 @@ export function CodeEditor({
               const isActive = cursorPos.line === lineNum;
               const bg =
                 diag?.severity === "error"
-                  ? "rgba(220, 38, 38, 0.14)"
+                  ? "rgba(220, 38, 38, 0.16)"
                   : diag?.severity === "warning"
-                  ? "rgba(217, 119, 6, 0.14)"
-                  : isActive
-                  ? "rgba(0, 102, 184, 0.05)"
-                  : "transparent";
+                    ? "rgba(217, 119, 6, 0.16)"
+                    : isActive
+                      ? "var(--code-active-line)"
+                      : "transparent";
               return <div key={idx} className="h-[20px] w-full" style={{ backgroundColor: bg }} />;
             })}
           </div>
@@ -309,7 +311,7 @@ export function CodeEditor({
           <pre
             ref={preRef}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre bg-transparent px-[12px] py-[10px] text-[#1E1E1E]"
+            className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre bg-transparent px-[12px] py-[10px] text-[var(--code-fg)]"
             style={SHARED_FONT_STYLE}
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />
@@ -328,18 +330,18 @@ export function CodeEditor({
             onKeyUp={updateCursorReadout}
             spellCheck={false}
             wrap="off"
-            className="relative z-10 h-full w-full resize-none overflow-auto whitespace-pre border-0 bg-transparent px-[12px] py-[10px] text-transparent caret-[#1E1E1E] selection:bg-[#0066B8]/20 focus:outline-none"
+            className="relative z-10 h-full w-full resize-none overflow-auto whitespace-pre border-0 bg-transparent px-[12px] py-[10px] text-transparent caret-[var(--code-caret)] focus:outline-none"
             style={SHARED_FONT_STYLE}
           />
         </div>
       </div>
 
-      {/* Vivado-Style Editor Status Footer */}
-      <div className="flex h-6 shrink-0 items-center justify-between border-t border-[#E6E8EB] bg-[#F8F9FA] px-3 font-mono text-[10px] text-[#5A626A]">
-        <span>{filePath || "untitled"}</span>
-        <div className="flex items-center gap-3">
+      {/* Editor Status Footer */}
+      <div className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--inst-hairline-soft)] bg-[var(--code-gutter-bg)] px-3 font-mono text-[10px] text-[var(--inst-muted)]">
+        <span className="truncate">{filePath || "untitled"}</span>
+        <div className="flex shrink-0 items-center gap-3">
           <span className="uppercase">{lang}</span>
-          <span>
+          <span className="tabular-nums">
             Ln {cursorPos.line}, Col {cursorPos.col}
           </span>
         </div>

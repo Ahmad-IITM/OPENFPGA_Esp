@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -27,6 +27,7 @@ import { VivadoContextMenu } from "./components/VivadoContextMenu";
 import { WaveformIlaView } from "./components/WaveformIlaView";
 import { drcToDiagnostics, parseToolDiagnostics } from "./utils/diagnostics";
 import { extractHdlProbes } from "./utils/hdlProbes";
+import { computeWaveformToggleActivity } from "./utils/toggleActivity";
 import { mergeWaveformsSequential } from "./utils/waveformMerge";
 import {
   DEFAULT_HDL,
@@ -187,6 +188,9 @@ export function App() {
   const ilaTriggerIdxRef = useRef<number | null>(null);
   const waveformSourceRef = useRef<"sim" | "ila" | "stimulus" | null>(null);
   const waveformEndRef = useRef<number>(0);
+  const simConfigRef = useRef<SimulationConfig>(simConfig);
+  const hdlTextRef = useRef<string>("");
+  const fileExtRef = useRef<string>("sv");
   const [virtualInputsMask, setVirtualInputsMask] = useState(0);
   const [logs, setLogs] = useState<string[]>([
     "[INFO] OpenFPGA-ESP Vivado-style IDE initialized (target: xc7z020clg400-1)",
@@ -207,6 +211,14 @@ export function App() {
   const tbText = filesMap[activeSimFile] ?? "";
   const xdcText = filesMap[activeXdcFile] ?? "";
   const fileExt = fileExtOf(activeDesignFile);
+  const schematicNetActivity = useMemo(
+    () => computeWaveformToggleActivity(waveform),
+    [waveform]
+  );
+
+  simConfigRef.current = simConfig;
+  hdlTextRef.current = hdlText;
+  fileExtRef.current = fileExt;
 
   const activeEditorPath =
     centerTab === "hdl"
@@ -262,6 +274,9 @@ export function App() {
       invoke<DrcReport>("validate_xdc", {
         xdcText: state.files[firstXdc],
         topModule: state.manifest.top_module,
+        targetMode,
+        hdlSource: firstDesign ? (state.files[firstDesign] ?? "") : "",
+        fileExt: firstDesign ? fileExtOf(firstDesign) : "v",
       })
         .then(setDrc)
         .catch(() => {});
@@ -396,9 +411,9 @@ export function App() {
         if (nextCfg.capture_mode === "Immediate") {
           invoke("run_immediate_ila_capture", {
             config: nextCfg,
-            simConfig,
-            hdlSource: hdlText,
-            fileExt,
+            simConfig: simConfigRef.current,
+            hdlSource: hdlTextRef.current,
+            fileExt: fileExtRef.current,
           }).catch(() => {});
         } else {
           invoke("arm_ila_trigger", { config: nextCfg }).catch(() => {});
@@ -554,6 +569,8 @@ export function App() {
       xdcText: DEFAULT_XDC,
       topModule: "z720_blinky",
       targetMode,
+      hdlSource: DEFAULT_HDL,
+      fileExt: "sv",
     })
       .then(setDrc)
       .catch(() => {});
@@ -1840,8 +1857,15 @@ export function App() {
         {/* Center + Bottom Workspace */}
         <div className="flex min-w-0 flex-1 flex-col bg-white">
           {/* Center Tab Strip + Quick Actions */}
-          <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 select-none">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#C8CDD2] bg-[#E6E8EB] px-2 py-0.5 select-none">
+            <div
+              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap"
+              onWheel={(e) => {
+                if (e.deltaY !== 0 && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+                  e.currentTarget.scrollLeft += e.deltaY;
+                }
+              }}
+            >
               {[
                 {
                   id: "hdl" as const,
@@ -1869,7 +1893,7 @@ export function App() {
                   key={t.id}
                   type="button"
                   onClick={() => setCenterTab(t.id)}
-                  className={`shrink-0 rounded-t px-2.5 py-1 text-[11px] font-medium ${
+                  className={`shrink-0 whitespace-nowrap rounded-t px-2.5 py-1 text-[11px] font-medium ${
                     centerTab === t.id
                       ? "border border-b-0 border-[#C8CDD2] bg-white text-[#1E1E1E]"
                       : "text-[#5A626A] hover:text-[#1E1E1E]"
@@ -2022,6 +2046,7 @@ export function App() {
                 graph={rtlGraph}
                 busy={elaborateBusy}
                 onRefresh={handleElaborate}
+                netActivity={schematicNetActivity}
               />
             )}
 
@@ -2067,6 +2092,7 @@ export function App() {
                 onForceVlaInputs={handleForceVlaInputs}
                 onRunSim={handleRunSimulation}
                 simBusy={simBusy}
+                staReport={sta}
                 projectDir={projectDir}
                 onLog={appendLog}
               />
@@ -2106,6 +2132,17 @@ export function App() {
             targetMode={targetMode}
             height={drawerHeight}
             onTclCommand={handleTclCommand}
+            showAsmTerminal={
+              (/\bimem_we\b/.test(hdlText) && /\bimem_wdata\b/.test(hdlText)) ||
+              Object.values(filesMap).some((txt) => /\bimem_we\b/.test(txt) && /\bimem_wdata\b/.test(txt))
+            }
+            asmArchDefault={
+              /imem_wdata\s*\[?\s*15\s*:\s*0\s*\]?|15:0.*imem_wdata/.test(hdlText)
+                ? "rv16i_lite"
+                : "rv32i"
+            }
+            connected={connected}
+            onLog={appendLog}
           />
         </div>
       </div>

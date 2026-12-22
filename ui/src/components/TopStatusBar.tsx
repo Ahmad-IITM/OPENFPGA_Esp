@@ -4,9 +4,12 @@ import {
   ChevronDown,
   LayoutTemplate,
   Monitor,
+  Moon,
   Plug,
   RefreshCw,
   Search,
+  Settings,
+  Sun,
   Unplug,
   Wrench,
   Zap,
@@ -19,6 +22,13 @@ import type {
   TargetMode,
   ToolchainStatus,
 } from "../types";
+import {
+  getThemeMode,
+  initTheme,
+  setThemeMode,
+  subscribeTheme,
+  type ThemeMode,
+} from "../utils/theme";
 import brandIcon from "../assets/brand/openfpga-esp-icon.png";
 import brandWordmark from "../assets/brand/openfpga-esp-wordmark.png";
 
@@ -94,11 +104,40 @@ export function TopStatusBar({
 }: TopStatusBarProps) {
   const isReady = toolchainStatus !== "NotInstalled";
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [themeMode, setLocalThemeMode] = useState<ThemeMode>(() => getThemeMode());
 
   const [quickQuery, setQuickQuery] = useState("");
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickIdx, setQuickIdx] = useState(0);
   const quickInputRef = useRef<HTMLInputElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    initTheme();
+    setLocalThemeMode(getThemeMode());
+    return subscribeTheme((mode) => {
+      setLocalThemeMode(mode);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSettingsOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [settingsOpen]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -146,25 +185,31 @@ export function TopStatusBar({
         ? "Generate CXXRTL + pin_map.h and flash NXP FRDM-MCXA156 via MCU-Link"
         : "Generate CXXRTL + pin_map.h and flash ESP32";
 
+  const themeOptions: Array<{ id: ThemeMode; label: string; icon: typeof Sun }> = [
+    { id: "dark", label: "Dark", icon: Moon },
+    { id: "light", label: "Light", icon: Sun },
+    { id: "system", label: "System", icon: Monitor },
+  ];
+
   return (
-    <header className="flex shrink-0 flex-col border-b border-[#C8CDD2] bg-[#F0F0F0] select-none">
-      {/* Row 1: Vivado Menu Bar + Global Quick Access + Layout Selector */}
-      <div className="flex h-8 items-center justify-between gap-3 border-b border-[#D8DCE0] px-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+    <header className="flex shrink-0 flex-col border-b border-[var(--inst-hairline)] bg-[var(--inst-chassis)] text-[var(--inst-ink)] select-none">
+      {/* Row 1: Menu Bar + Brand + Quick Access + Settings (Theme) + Layout */}
+      <div className="inst-toolbar flex min-h-8 flex-wrap items-center justify-between gap-2 px-2.5 py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <div className="relative shrink-0">
             <button
               type="button"
               onClick={() => setFileMenuOpen((v) => !v)}
-              className="flex items-center gap-0.5 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] hover:bg-[#E6E8EB]"
+              className="inst-btn px-2 py-0.5 text-[11px] font-medium"
             >
               <span>File</span>
-              <ChevronDown className="h-3 w-3 text-[#5A626A]" />
+              <ChevronDown className="h-3 w-3 text-[var(--inst-muted)]" />
             </button>
 
             {fileMenuOpen && (
               <div
                 onMouseLeave={() => setFileMenuOpen(false)}
-                className="absolute left-0 top-full z-40 mt-0.5 w-40 rounded border border-[#C8CDD2] bg-white py-1 shadow-md"
+                className="inst-chassis absolute left-0 top-full z-40 mt-1 w-44 rounded py-1 shadow-lg"
               >
                 <button
                   type="button"
@@ -172,7 +217,7 @@ export function TopStatusBar({
                     setFileMenuOpen(false);
                     onNewProject();
                   }}
-                  className="block w-full px-3 py-1 text-left text-[11px] text-[#1E1E1E] hover:bg-[#DCEBF7]"
+                  className="block w-full px-3 py-1 text-left text-[11px] text-[var(--inst-ink)] hover:bg-[var(--inst-hover)]"
                 >
                   New Project...
                 </button>
@@ -182,18 +227,18 @@ export function TopStatusBar({
                     setFileMenuOpen(false);
                     onOpenProject();
                   }}
-                  className="block w-full px-3 py-1 text-left text-[11px] text-[#1E1E1E] hover:bg-[#DCEBF7]"
+                  className="block w-full px-3 py-1 text-left text-[11px] text-[var(--inst-ink)] hover:bg-[var(--inst-hover)]"
                 >
                   Open Project...
                 </button>
-                <div className="my-1 border-t border-[#E6E8EB]" />
+                <div className="my-1 border-t border-[var(--inst-hairline-soft)]" />
                 <button
                   type="button"
                   onClick={() => {
                     setFileMenuOpen(false);
                     onCloseProject();
                   }}
-                  className="block w-full px-3 py-1 text-left text-[11px] text-[#C42B1C] hover:bg-[#FDECEA]"
+                  className="block w-full px-3 py-1 text-left text-[11px] text-[var(--inst-err-text)] hover:bg-[var(--inst-err-soft)]"
                 >
                   Close Project
                 </button>
@@ -204,7 +249,7 @@ export function TopStatusBar({
           <div className="flex shrink-0 items-center gap-1.5">
             <div
               title="OpenFPGA-ESP"
-              className="flex items-center gap-1 rounded border border-[#1E3A5F] bg-gradient-to-b from-[#0D223D] to-[#005299] px-1.5 py-0.5 shadow-xs"
+              className="flex items-center gap-1 rounded border border-[#1E3A5F] bg-[#0B233E] px-1.5 py-0.5 shadow-xs"
             >
               <img
                 src={brandIcon}
@@ -218,8 +263,8 @@ export function TopStatusBar({
               />
             </div>
             <span
-              title="Active Project"
-              className="max-w-44 truncate rounded border border-[#C8CDD2] bg-[#E6E8EB] px-1.5 py-0.5 text-[10px] font-medium text-[#1E1E1E]"
+              title={projectName}
+              className="inst-readout max-w-44 truncate rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--inst-ink-body)]"
             >
               {projectName}
             </span>
@@ -228,10 +273,8 @@ export function TopStatusBar({
           <button
             type="button"
             onClick={onOpenToolchainModal}
-            className={`flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition ${
-              isReady
-                ? "border-[#1A7F37]/40 bg-[#E6F4EA] text-[#1A7F37] hover:bg-[#D5EBD9]"
-                : "border-[#B25E00]/40 bg-[#FFF4E5] text-[#B25E00] hover:bg-[#FFE8CC]"
+            className={`inst-btn shrink-0 px-2 py-0.5 text-[11px] font-medium ${
+              isReady ? "inst-btn-green" : "inst-btn-amber"
             }`}
           >
             <Wrench className="h-3 w-3" />
@@ -242,7 +285,7 @@ export function TopStatusBar({
             value={targetMode}
             onChange={(e) => onChangeTargetMode(e.target.value as TargetMode)}
             title="Active Hardware Target Mode"
-            className="shrink-0 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
+            className="inst-input shrink-0 px-2 py-0.5 text-[11px] font-medium"
           >
             <option value="esp32_hil">MCU HIL</option>
             <option value="virtual_board">Virtual Board Only</option>
@@ -250,11 +293,11 @@ export function TopStatusBar({
           </select>
         </div>
 
-        {/* Right of Row 1: Quick Access + Layout Selector */}
-        <div className="flex shrink-0 items-center gap-2">
+        {/* Right of Row 1: Quick Access + Layout Selector + Settings (Theme) */}
+        <div className="flex shrink-0 items-center gap-1.5">
           <div className="relative shrink-0">
-            <div className="flex items-center rounded border border-[#C8CDD2] bg-white px-2 py-0.5">
-              <Search className="mr-1.5 h-3 w-3 text-[#5A626A]" />
+            <div className="inst-input flex items-center px-2 py-0.5">
+              <Search className="mr-1.5 h-3 w-3 text-[var(--inst-muted)]" />
               <input
                 ref={quickInputRef}
                 type="text"
@@ -284,12 +327,12 @@ export function TopStatusBar({
                   }
                 }}
                 placeholder="Quick Access (Ctrl+K)"
-                className="w-40 bg-transparent text-[11px] text-[#1E1E1E] placeholder-[#5A626A] focus:outline-none"
+                className="w-36 bg-transparent text-[11px] text-[var(--inst-ink)] placeholder-[var(--inst-dim)] focus:outline-none sm:w-40"
               />
             </div>
 
             {quickOpen && filteredCommands.length > 0 && (
-              <div className="absolute right-0 top-full z-50 mt-0.5 max-h-64 w-64 overflow-y-auto rounded border border-[#C8CDD2] bg-white py-1 shadow-lg">
+              <div className="inst-chassis absolute right-0 top-full z-50 mt-1 max-h-64 w-64 overflow-y-auto rounded py-1 shadow-lg">
                 {filteredCommands.map((cmd, idx) => (
                   <button
                     key={cmd.id}
@@ -297,12 +340,12 @@ export function TopStatusBar({
                     onMouseDown={() => executeQuick(cmd)}
                     className={`flex w-full items-center justify-between px-2.5 py-1 text-left text-[11px] ${
                       idx === quickIdx
-                        ? "bg-[#DCEBF7] font-medium text-[#0066B8]"
-                        : "text-[#1E1E1E] hover:bg-[#F5F6F7]"
+                        ? "bg-[var(--inst-accent-soft)] font-medium text-[var(--inst-accent-text)]"
+                        : "text-[var(--inst-ink)] hover:bg-[var(--inst-hover)]"
                     }`}
                   >
                     <span>{cmd.label}</span>
-                    <span className="text-[9px] uppercase text-[#5A626A]">
+                    <span className="text-[9px] uppercase text-[var(--inst-muted)]">
                       {cmd.category}
                     </span>
                   </button>
@@ -311,8 +354,8 @@ export function TopStatusBar({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1 rounded border border-[#C8CDD2] bg-white px-2 py-0.5">
-            <LayoutTemplate className="h-3 w-3 text-[#5A626A]" />
+          <div className="inst-input flex shrink-0 items-center gap-1 px-2 py-0.5">
+            <LayoutTemplate className="h-3 w-3 text-[var(--inst-muted)]" />
             <select
               value={layoutPreset}
               onChange={(e) => {
@@ -322,8 +365,8 @@ export function TopStatusBar({
                 }
                 onChangeLayoutPreset(e.target.value as LayoutPreset);
               }}
-              title="Vivado Layout Selector"
-              className="bg-transparent text-[11px] text-[#1E1E1E] focus:outline-none"
+              title="Layout Selector"
+              className="bg-transparent text-[11px] text-[var(--inst-ink)] focus:outline-none"
             >
               <option value="default">Default Layout</option>
               <option value="simulation">Simulation</option>
@@ -332,12 +375,86 @@ export function TopStatusBar({
               <option value="__reset__">Reset Layout</option>
             </select>
           </div>
+
+          {/* Settings Popover (Dark / Light / System Theme Toggle) */}
+          <div ref={settingsRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen((o) => !o)}
+              title="Settings (Theme & Toolchains)"
+              className={`inst-btn px-2 py-0.5 text-[11px] font-medium ${
+                settingsOpen ? "inst-btn-cyan" : ""
+              }`}
+            >
+              <Settings className="h-3 w-3" />
+              <span className="hidden sm:inline">Settings</span>
+            </button>
+
+            {settingsOpen && (
+              <div className="inst-chassis absolute right-0 top-full z-50 mt-1 w-64 rounded p-3 shadow-xl">
+                <div className="mb-2 flex items-center justify-between border-b border-[var(--inst-hairline-soft)] pb-1.5">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--inst-muted)]">
+                    Appearance
+                  </span>
+                  <span className="font-mono text-[9.5px] uppercase text-[var(--inst-accent-text)]">
+                    {themeMode}
+                  </span>
+                </div>
+
+                <div className="inst-well mb-3 grid grid-cols-3 gap-1 rounded p-1">
+                  {themeOptions.map(({ id, label, icon: Icon }) => {
+                    const active = themeMode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setThemeMode(id)}
+                        className={`flex items-center justify-center gap-1 rounded-xs px-1.5 py-1 text-[10.5px] font-semibold transition ${
+                          active
+                            ? "border border-[var(--inst-accent-border)] bg-[var(--inst-accent-soft)] text-[var(--inst-accent-text)]"
+                            : "border border-transparent text-[var(--inst-muted)] hover:bg-[var(--inst-hover)] hover:text-[var(--inst-ink)]"
+                        }`}
+                      >
+                        <Icon className="h-3 w-3" />
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5 border-t border-[var(--inst-hairline-soft)] pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onOpenToolchainModal();
+                    }}
+                    className="inst-btn w-full justify-start px-2.5 py-1.5 text-[11px] font-medium"
+                  >
+                    <Wrench className="h-3.5 w-3.5 text-[var(--inst-accent-text)]" />
+                    Toolchain Settings...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onResetLayout();
+                    }}
+                    className="inst-btn w-full justify-start px-2.5 py-1.5 text-[11px] font-medium"
+                  >
+                    <LayoutTemplate className="h-3.5 w-3.5 text-[var(--inst-muted)]" />
+                    Reset Pane Layout
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Row 2: Hardware COM Port, ESP Model, HIL Connection, Flash & Virtual Board */}
-      <div className="flex h-8 items-center justify-between gap-2 bg-[#F5F6F7] px-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Row 2: Hardware COM Port, Target Model, HIL Connection, Flash & Virtual Board */}
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2 bg-[var(--inst-surface)] px-2.5 py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {/* COM Port Selector + Refresh */}
           <div className="flex shrink-0 items-center gap-1">
             <select
@@ -345,10 +462,10 @@ export function TopStatusBar({
               disabled={connected}
               onChange={(e) => onSelectPort(e.target.value)}
               title="Detected Serial COM Ports"
-              className="max-w-52 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 font-mono text-[11px] text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none disabled:opacity-50"
+              className="inst-input max-w-52 px-2 py-0.5 font-mono text-[11px] disabled:opacity-50"
             >
               {serialPorts.length === 0 && (
-                <option value="">No ESP32 detected (0 ports)</option>
+                <option value="">No target detected (0 ports)</option>
               )}
               {serialPorts.map((p) => (
                 <option key={p.port_name} value={p.port_name}>
@@ -364,19 +481,19 @@ export function TopStatusBar({
               disabled={connected}
               onClick={onRefreshPorts}
               title="Refresh COM ports"
-              className="shrink-0 rounded border border-[#C8CDD2] bg-white p-1 text-[#5A626A] hover:bg-[#E6E8EB] disabled:opacity-40"
+              className="inst-btn shrink-0 p-1"
             >
               <RefreshCw className="h-3 w-3" />
             </button>
           </div>
 
-          {/* ESP Model Selector */}
+          {/* Target Model Selector */}
           <div className="flex shrink-0 items-center gap-1">
             <select
               value={espModel}
               onChange={(e) => onChangeEspModel(e.target.value as EspModelId)}
-              title="Target ESP32 Board Model"
-              className="rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1E1E1E] focus:border-[#0066B8] focus:outline-none"
+              title="Target Board Model"
+              className="inst-input px-2 py-0.5 text-[11px] font-medium"
             >
               <option value="esp32-s3-devkitc-1">ESP32-S3 DevKit</option>
               <option value="esp32-s2-devkitm-1">ESP32-S2 DevKit</option>
@@ -385,7 +502,7 @@ export function TopStatusBar({
             {autoHintMatches && (
               <span
                 title="Auto-detected from USB VID/PID or device descriptor"
-                className="rounded bg-[#E6F4EA] px-1.5 py-0.5 text-[9px] font-semibold text-[#1A7F37]"
+                className="rounded border border-[var(--inst-ok-border)] bg-[var(--inst-ok-soft)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--inst-ok-text)]"
               >
                 Auto
               </span>
@@ -395,17 +512,17 @@ export function TopStatusBar({
           <label
             title={
               targetMode === "virtual_board"
-                ? "Virtual Board Only always runs in software without an ESP32 connected"
-                : "When unchecked (ESP32 only), physical inputs are locked on the Virtual Board and outputs mirror on both. When checked (ESP32 + Mock HIL), every button gets an Unlock toggle so Virtual Board inputs can override ESP32."
+                ? "Virtual Board Only always runs in software without hardware connected"
+                : "When unchecked, physical inputs are locked on the Virtual Board. When checked (Mock HIL), virtual inputs can override hardware."
             }
-            className="flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 text-[11px] text-[#1E1E1E]"
+            className="inst-input flex shrink-0 cursor-pointer items-center gap-1 px-2 py-0.5 text-[11px]"
           >
             <input
               type="checkbox"
               checked={targetMode === "virtual_board" ? true : mockMode}
               disabled={connected || targetMode === "virtual_board"}
               onChange={(e) => onToggleMockMode(e.target.checked)}
-              className="accent-[#0066B8]"
+              className="accent-[#0ea5e9]"
             />
             <span>Mock HIL</span>
           </label>
@@ -414,7 +531,7 @@ export function TopStatusBar({
             <button
               type="button"
               onClick={onDisconnect}
-              className="flex shrink-0 items-center gap-1 rounded border border-[#C42B1C]/50 bg-[#FDECEA] px-2 py-0.5 text-[11px] font-medium text-[#C42B1C] hover:bg-[#FADBD8]"
+              className="inst-btn inst-btn-red shrink-0 px-2 py-0.5 text-[11px] font-medium"
             >
               <Unplug className="h-3 w-3" />
               Disconnect
@@ -423,22 +540,22 @@ export function TopStatusBar({
             <button
               type="button"
               onClick={onConnect}
-              className="flex shrink-0 items-center gap-1 rounded border border-[#1A7F37]/50 bg-[#E6F4EA] px-2 py-0.5 text-[11px] font-medium text-[#1A7F37] hover:bg-[#D5EBD9]"
+              className="inst-btn inst-btn-green shrink-0 px-2 py-0.5 text-[11px] font-medium"
             >
               <Plug className="h-3 w-3" />
               Connect
             </button>
           )}
 
-          <div className="flex shrink-0 items-center gap-1 rounded border border-[#C8CDD2] bg-white px-2 py-0.5 font-mono text-[10px] tabular-nums text-[#1E1E1E]">
+          <div className="inst-readout flex shrink-0 items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] tabular-nums">
             <Activity
               className={`h-3 w-3 ${
-                connected ? "text-[#1A7F37]" : "text-[#5A626A]"
+                connected ? "text-[var(--inst-ok-text)]" : "text-[var(--inst-muted)]"
               }`}
             />
             <span>{connected ? `${fps} FPS` : "IDLE"}</span>
-            <span className="text-[#C8CDD2]">|</span>
-            <span className="text-[#5A626A]">
+            <span className="text-[var(--inst-hairline)]">|</span>
+            <span className="text-[var(--inst-muted)]">
               {telemetry ? telemetry.sim_cycles.toLocaleString() : "0"}c
             </span>
           </div>
@@ -451,7 +568,7 @@ export function TopStatusBar({
             disabled={flashDisabled}
             onClick={onFlashEsp32}
             title={flashTitle}
-            className="flex shrink-0 items-center gap-1 rounded border border-[#B25E00]/50 bg-[#FFF4E5] px-2.5 py-0.5 text-[11px] font-medium text-[#B25E00] hover:bg-[#FFE8CC] disabled:cursor-not-allowed disabled:opacity-45"
+            className="inst-btn inst-btn-amber shrink-0 px-2.5 py-0.5 text-[11px] font-medium"
           >
             <Zap className="h-3 w-3" />
             {flashBusy
@@ -464,7 +581,7 @@ export function TopStatusBar({
           <button
             type="button"
             onClick={onOpenVirtualBoard}
-            className="flex shrink-0 items-center gap-1 rounded border border-[#0066B8] bg-[#0066B8] px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#005599]"
+            className="inst-btn inst-btn-cyan shrink-0 px-2.5 py-0.5 text-[11px] font-semibold"
           >
             <Monitor className="h-3.5 w-3.5" />
             Open Virtual Board

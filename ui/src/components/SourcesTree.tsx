@@ -117,49 +117,51 @@ export function SourcesTree({
   return (
     <aside
       onContextMenu={(e) => e.stopPropagation()}
-      className="flex shrink-0 flex-col border-r border-[#C8CDD2] bg-white select-none"
+      className="flex shrink-0 flex-col border-r border-[var(--inst-hairline)] bg-[var(--inst-chassis)] text-[var(--inst-ink)] select-none"
       style={{ width: `${width}px` }}
     >
       {/* Top: Sources Tree */}
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2.5 text-[11px] font-semibold tracking-wide text-[#1E1E1E]">
-          <span>Sources</span>
+        <div className="inst-toolbar flex h-7 shrink-0 items-center justify-between px-2.5">
+          <span className="text-[10px] font-bold tracking-[0.14em] uppercase text-[var(--inst-ink-body)]">
+            Sources
+          </span>
           <button
             type="button"
             onClick={onOpenAddSource}
             title="Add Sources (+)"
-            className="rounded p-0.5 text-[#1E1E1E] hover:bg-[#D0D7DE]"
+            className="inst-btn p-0.5"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3 w-3" />
           </button>
         </div>
 
         {/* Filter box */}
-        <div className="border-b border-[#E6E8EB] bg-[#F8F9FA] px-2 py-1">
-          <div className="flex items-center rounded border border-[#C8CDD2] bg-white px-1.5 py-0.5">
-            <Search className="mr-1 h-3 w-3 text-[#5A626A]" />
+        <div className="border-b border-[var(--inst-hairline-soft)] bg-[var(--inst-surface)] px-2 py-1.5">
+          <div className="inst-input flex items-center px-1.5 py-0.5">
+            <Search className="mr-1 h-3 w-3 text-[var(--inst-muted)]" />
             <input
               type="text"
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
               placeholder="Search sources..."
-              className="w-full bg-transparent text-[11px] text-[#1E1E1E] placeholder-[#5A626A] focus:outline-none"
+              className="w-full bg-transparent text-[11px] text-[var(--inst-ink)] placeholder-[var(--inst-dim)] focus:outline-none"
             />
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto py-1 text-[12px]">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--inst-well)] py-1 text-[12px]">
           {/* Design Sources */}
           <div>
             <button
               type="button"
               onClick={() => setDesignOpen((v) => !v)}
-              className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold text-[#1E1E1E] hover:bg-[#F0F0F0]"
+              className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold text-[var(--inst-ink)] hover:bg-[var(--inst-hover)]"
             >
               {designOpen ? (
-                <ChevronDown className="h-3 w-3 text-[#5A626A]" />
+                <ChevronDown className="h-3 w-3 text-[var(--inst-muted)]" />
               ) : (
-                <ChevronRight className="h-3 w-3 text-[#5A626A]" />
+                <ChevronRight className="h-3 w-3 text-[var(--inst-muted)]" />
               )}
               <span>Design Sources ({designSources.length})</span>
             </button>
@@ -181,10 +183,10 @@ export function SourcesTree({
                         category: "design",
                       });
                     }}
-                    className={`group flex items-center justify-between py-1 pl-5 pr-1.5 font-mono text-[11px] ${
+                    className={`group flex items-center justify-between border-l-2 py-1 pl-4 pr-1.5 font-mono text-[11px] ${
                       isActive
-                        ? "bg-[#DCEBF7] font-medium text-[#0066B8]"
-                        : "text-[#1E1E1E] hover:bg-[#F5F6F7]"
+                        ? "border-[var(--inst-accent)] bg-[var(--inst-accent-soft)] font-medium text-[var(--inst-accent-text)]"
+                        : "border-transparent text-[var(--inst-ink-body)] hover:bg-[var(--inst-hover)]"
                     }`}
                   >
                     <button
@@ -192,7 +194,7 @@ export function SourcesTree({
                       onClick={() => onSelectFile(rel, "design")}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >
-                      <FileCode className="h-3.5 w-3.5 shrink-0 text-[#0066B8]" />
+                      <FileCode className="h-3.5 w-3.5 shrink-0 text-[var(--inst-accent-text)]" />
                       <span className="truncate" title={rel}>
                         {baseName(rel)}
                       </span>
@@ -200,7 +202,7 @@ export function SourcesTree({
                     {isTop ? (
                       <span
                         title="Top Module"
-                        className="ml-1 shrink-0 rounded bg-[#0066B8]/15 px-1 text-[9px] font-semibold text-[#0066B8]"
+                        className="ml-1 shrink-0 rounded border border-[var(--inst-accent-border)] bg-[var(--inst-accent-soft)] px-1 text-[9px] font-semibold text-[var(--inst-accent-text)]"
                       >
                         TOP
                       </span>
@@ -209,7 +211,7 @@ export function SourcesTree({
                         type="button"
                         onClick={() => onSetTop(stem, false)}
                         title="Set as Top Module"
-                        className="ml-1 hidden shrink-0 rounded p-0.5 text-[#5A626A] hover:bg-[#D0D7DE] group-hover:block"
+                        className="ml-1 hidden shrink-0 rounded p-0.5 text-[var(--inst-muted)] hover:bg-[var(--inst-elevated)] group-hover:block"
                       >
                         <Star className="h-2.5 w-2.5" />
                       </button>
@@ -224,12 +226,12 @@ export function SourcesTree({
             <button
               type="button"
               onClick={() => setConstrOpen((v) => !v)}
-              className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold text-[#1E1E1E] hover:bg-[#F0F0F0]"
+              className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold text-[var(--inst-ink)] hover:bg-[var(--inst-hover)]"
             >
               {constrOpen ? (
-                <ChevronDown className="h-3 w-3 text-[#5A626A]" />
+                <ChevronDown className="h-3 w-3 text-[var(--inst-muted)]" />
               ) : (
-                <ChevronRight className="h-3 w-3 text-[#5A626A]" />
+                <ChevronRight className="h-3 w-3 text-[var(--inst-muted)]" />
               )}
               <span>Constraints ({constraints.length})</span>
             </button>
@@ -251,13 +253,13 @@ export function SourcesTree({
                         category: "xdc",
                       });
                     }}
-                    className={`flex w-full items-center gap-1.5 py-1 pl-5 pr-2 text-left font-mono text-[11px] ${
+                    className={`flex w-full items-center gap-1.5 border-l-2 py-1 pl-4 pr-2 text-left font-mono text-[11px] ${
                       isActive
-                        ? "bg-[#DCEBF7] font-medium text-[#0066B8]"
-                        : "text-[#1E1E1E] hover:bg-[#F5F6F7]"
+                        ? "border-[var(--inst-accent)] bg-[var(--inst-accent-soft)] font-medium text-[var(--inst-accent-text)]"
+                        : "border-transparent text-[var(--inst-ink-body)] hover:bg-[var(--inst-hover)]"
                     }`}
                   >
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-[#1A7F37]" />
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--inst-ok-text)]" />
                     <span className="truncate" title={rel}>
                       {baseName(rel)}
                     </span>
@@ -271,12 +273,12 @@ export function SourcesTree({
             <button
               type="button"
               onClick={() => setSimOpen((v) => !v)}
-              className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold text-[#1E1E1E] hover:bg-[#F0F0F0]"
+              className="flex w-full items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold text-[var(--inst-ink)] hover:bg-[var(--inst-hover)]"
             >
               {simOpen ? (
-                <ChevronDown className="h-3 w-3 text-[#5A626A]" />
+                <ChevronDown className="h-3 w-3 text-[var(--inst-muted)]" />
               ) : (
-                <ChevronRight className="h-3 w-3 text-[#5A626A]" />
+                <ChevronRight className="h-3 w-3 text-[var(--inst-muted)]" />
               )}
               <span>Simulation Sources ({simSources.length})</span>
             </button>
@@ -298,10 +300,10 @@ export function SourcesTree({
                         category: "sim",
                       });
                     }}
-                    className={`group flex items-center justify-between py-1 pl-5 pr-1.5 font-mono text-[11px] ${
+                    className={`group flex items-center justify-between border-l-2 py-1 pl-4 pr-1.5 font-mono text-[11px] ${
                       isActive
-                        ? "bg-[#DCEBF7] font-medium text-[#0066B8]"
-                        : "text-[#1E1E1E] hover:bg-[#F5F6F7]"
+                        ? "border-[var(--inst-accent)] bg-[var(--inst-accent-soft)] font-medium text-[var(--inst-accent-text)]"
+                        : "border-transparent text-[var(--inst-ink-body)] hover:bg-[var(--inst-hover)]"
                     }`}
                   >
                     <button
@@ -309,7 +311,7 @@ export function SourcesTree({
                       onClick={() => onSelectFile(rel, "sim")}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >
-                      <FlaskConical className="h-3.5 w-3.5 shrink-0 text-[#B25E00]" />
+                      <FlaskConical className="h-3.5 w-3.5 shrink-0 text-[var(--inst-warn-text)]" />
                       <span className="truncate" title={rel}>
                         {baseName(rel)}
                       </span>
@@ -317,7 +319,7 @@ export function SourcesTree({
                     {isTop ? (
                       <span
                         title="Top Testbench"
-                        className="ml-1 shrink-0 rounded bg-[#B25E00]/15 px-1 text-[9px] font-semibold text-[#B25E00]"
+                        className="ml-1 shrink-0 rounded border border-[var(--inst-warn-border)] bg-[var(--inst-warn-soft)] px-1 text-[9px] font-semibold text-[var(--inst-warn-text)]"
                       >
                         TOP
                       </span>
@@ -326,7 +328,7 @@ export function SourcesTree({
                         type="button"
                         onClick={() => onSetTop(stem, true)}
                         title="Set as Top Testbench"
-                        className="ml-1 hidden shrink-0 rounded p-0.5 text-[#5A626A] hover:bg-[#D0D7DE] group-hover:block"
+                        className="ml-1 hidden shrink-0 rounded p-0.5 text-[var(--inst-muted)] hover:bg-[var(--inst-elevated)] group-hover:block"
                       >
                         <Star className="h-2.5 w-2.5" />
                       </button>
@@ -346,44 +348,44 @@ export function SourcesTree({
 
       {/* Bottom: Source File Properties */}
       <div
-        className="flex shrink-0 flex-col border-t border-[#C8CDD2] bg-[#F8F9FA]"
+        className="flex shrink-0 flex-col border-t border-[var(--inst-hairline)] bg-[var(--inst-chassis)]"
         style={{ height: `${propsHeight}px` }}
       >
-        <div className="flex h-7 shrink-0 items-center justify-between border-b border-[#C8CDD2] bg-[#E6E8EB] px-2.5 text-[11px] font-semibold text-[#1E1E1E]">
-          <span>Source File Properties</span>
+        <div className="inst-toolbar flex h-7 shrink-0 items-center justify-between px-2.5 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--inst-ink-body)]">
+          <span>Properties</span>
           {isSelectedTop && (
-            <span className="rounded bg-[#0066B8]/15 px-1.5 py-0 text-[9px] font-semibold text-[#0066B8]">
+            <span className="rounded border border-[var(--inst-accent-border)] bg-[var(--inst-accent-soft)] px-1.5 py-0 text-[9px] font-semibold text-[var(--inst-accent-text)]">
               TOP
             </span>
           )}
         </div>
 
         {!activeFilePath ? (
-          <div className="flex flex-1 items-center justify-center p-3 text-center text-[11px] text-[#5A626A]">
+          <div className="flex flex-1 items-center justify-center p-3 text-center text-[11px] text-[var(--inst-muted)]">
             Select a file in Sources to view properties.
           </div>
         ) : (
           <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2.5 text-[11px]">
             <div>
-              <div className="text-[10px] font-semibold uppercase text-[#5A626A]">
+              <div className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--inst-dim)]">
                 Name
               </div>
-              <div className="truncate font-mono text-[#1E1E1E]">
+              <div className="truncate font-mono text-[var(--inst-ink)]">
                 {baseName(activeFilePath)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] font-semibold uppercase text-[#5A626A]">
+              <div className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--inst-dim)]">
                 Type
               </div>
-              <div className="text-[#1E1E1E]">{fileTypeLabel(activeFilePath)}</div>
+              <div className="text-[var(--inst-ink-body)]">{fileTypeLabel(activeFilePath)}</div>
             </div>
             <div>
-              <div className="text-[10px] font-semibold uppercase text-[#5A626A]">
+              <div className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--inst-dim)]">
                 Location
               </div>
               <div
-                className="truncate font-mono text-[10px] text-[#5A626A]"
+                className="truncate font-mono text-[10px] text-[var(--inst-muted)]"
                 title={fullLocation}
               >
                 {fullLocation}
@@ -397,7 +399,7 @@ export function SourcesTree({
                   onClick={() =>
                     onSetTop(selectedStem, selectedCategory === "sim")
                   }
-                  className="mt-1 flex w-full items-center justify-center gap-1 rounded border border-[#0066B8] bg-[#DCEBF7] px-2 py-1 text-[11px] font-medium text-[#0066B8] hover:bg-[#C6E0F5]"
+                  className="inst-btn inst-btn-cyan mt-1 w-full px-2 py-1 text-[11px] font-medium"
                 >
                   <Star className="h-3 w-3" />
                   Set as Top
@@ -407,7 +409,7 @@ export function SourcesTree({
         )}
       </div>
 
-      {/* Right-Click Vivado Context Menu */}
+      {/* Right-Click Context Menu */}
       {ctxMenu && (() => {
         const stem = stemName(ctxMenu.relPath);
         const items: ContextMenuItem[] = [

@@ -90,6 +90,14 @@ export interface CriticalPathNode {
   cumulative_delay_ns: number;
 }
 
+export interface NetDelayEstimate {
+  net_name: string;
+  lut_levels: number;
+  carry_stages: number;
+  delay_ticks: number;
+  delay_ns: number;
+}
+
 export interface StaReport {
   target_clock_ns: number;
   target_fmax_mhz: number;
@@ -101,6 +109,7 @@ export interface StaReport {
   critical_path: CriticalPathNode[];
   utilization: UtilizationReport;
   is_estimated_model: boolean;
+  net_delays?: NetDelayEstimate[];
 }
 
 export interface EspPortInfo {

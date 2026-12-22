@@ -119,6 +119,8 @@ pub enum AsciiHilEvent {
     InPhysMask(u16),
     IlaSample { idx: usize, probe_word: u32 },
     IlaDone { trigger_idx: usize },
+    LoadbAck { ok: bool, detail: String },
+    RegResponse(String),
 }
 
 /// Background 60 FPS HIL transport session over USB-CDC or a mock [`ByteStream`].
@@ -280,6 +282,21 @@ impl HilSession {
                                             if let Ok(trigger_idx) = trig_s.trim().parse::<usize>() {
                                                 let _ = event_tx.send(AsciiHilEvent::IlaDone { trigger_idx });
                                             }
+                                        } else if trimmed.starts_with("LOADB_OK") {
+                                            let _ = event_tx.send(AsciiHilEvent::LoadbAck {
+                                                ok: true,
+                                                detail: trimmed.to_string(),
+                                            });
+                                        } else if trimmed.starts_with("LOADB_ERR") {
+                                            let _ = event_tx.send(AsciiHilEvent::LoadbAck {
+                                                ok: false,
+                                                detail: trimmed.to_string(),
+                                            });
+                                        } else if trimmed.starts_with("REG:")
+                                            || trimmed.starts_with("REG_ERR:")
+                                        {
+                                            let _ = event_tx
+                                                .send(AsciiHilEvent::RegResponse(trimmed.to_string()));
                                         }
                                     }
                                     line_buf.clear();

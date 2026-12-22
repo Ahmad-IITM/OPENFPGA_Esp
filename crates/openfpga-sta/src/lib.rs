@@ -7,7 +7,10 @@ pub mod rtl;
 pub mod timing;
 pub mod yosys;
 
-pub use cxxrtl::generate_pin_map_header;
+pub use cxxrtl::{
+    extract_cxxrtl_struct_name, generate_pin_map_header, mangle_cxxrtl_ident,
+    verify_cxxrtl_pin_map_match,
+};
 pub use diagnostics::{parse_tool_diagnostics, DiagnosticItem, DiagnosticSeverity};
 
 pub use netlist::{
@@ -17,8 +20,10 @@ pub use netlist::{
 };
 pub use rtl::{classify_cell_type, parse_rtl_json, RtlCell, RtlDirection, RtlGraph, RtlNet, RtlPort};
 pub use timing::{
-    estimated_cell_delay_ns, estimated_net_routing_ns, is_flip_flop, run_sta, run_sta_with_xdc,
-    CriticalPathNode, StaError, StaReport,
+    compute_net_delay_estimates, estimate_cell_delay_ticks, estimated_cell_delay_ns,
+    estimated_net_routing_ns, is_flip_flop, run_sta, run_sta_with_xdc, CriticalPathNode,
+    NetDelayEstimate, NetDelayReport, StaError, StaReport, CARRY_DELAY_TICKS, LUT_DELAY_TICKS,
+    SUB_TICK_PS, T_SETUP_TICKS,
 };
 pub use yosys::{HdlLanguage, YosysConfig, YosysError, YosysOutput, YosysRunner};
 

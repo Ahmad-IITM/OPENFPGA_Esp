@@ -3,8 +3,8 @@
 
 #include <cstdint>
 
-#define OPENFPGA_CXXRTL_CLASS p_testcode
-#define OPENFPGA_BINDING_COUNT 4
+#define OPENFPGA_CXXRTL_CLASS p_rv32__top
+#define OPENFPGA_BINDING_COUNT 6
 
 struct OpenFpgaPinBinding {
     const char* port_name;
@@ -20,11 +20,13 @@ struct OpenFpgaPinBinding {
 
 static constexpr OpenFpgaPinBinding OPENFPGA_PIN_BINDINGS[] = {
     { "sysclk", "H16", 18, false, false, -1, 3, 1, false },
-    { "start", "D20", 5, false, true, 1, 3, 29, true },
-    { "busy", "N15", 12, true, false, 0, 3, 12, true },
-    { "done", "G17", 13, true, false, 1, 3, 13, true },
+    { "rst_n", "D19", 4, false, true, 0, 1, 7, true },
+    { "run_en", "D20", 5, false, true, 1, 3, 29, true },
+    { "ld4_r", "N15", 12, true, false, 0, 3, 12, true },
+    { "ld4_g", "G17", 13, true, false, 1, 3, 13, true },
+    { "ld4_b", "L15", 14, true, false, 2, 3, 0, true },
 };
 
-static constexpr uint16_t OPENFPGA_PHYSICAL_INPUT_MASK = 0x0002;
-static constexpr uint16_t HW_INPUT_MASK = 0x0002;
-static constexpr uint16_t HW_OUTPUT_MASK = 0x0003;
+static constexpr uint16_t OPENFPGA_PHYSICAL_INPUT_MASK = 0x0003;
+static constexpr uint16_t HW_INPUT_MASK = 0x0003;
+static constexpr uint16_t HW_OUTPUT_MASK = 0x0007;

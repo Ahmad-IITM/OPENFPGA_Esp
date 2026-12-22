@@ -815,6 +815,30 @@ where
                 detail: "OPENFPGA_BINDING_COUNT is 0 — uncomment at least one pin in your .xdc before flashing.".to_string(),
             });
         }
+        if let Ok(cpp_txt) = fs::read_to_string(&cxxrtl_cpp) {
+            let defined = pin_map_txt
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("#define OPENFPGA_CXXRTL_CLASS ").map(|s| s.trim().to_string()));
+            let actual = cpp_txt.lines().find_map(|l| {
+                let t = l.trim();
+                let rest = t.strip_prefix("struct ")?;
+                let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                if id.starts_with("p_") && (rest.contains(": public module") || rest.contains('{')) {
+                    Some(id)
+                } else {
+                    None
+                }
+            });
+            if let (Some(def_cls), Some(act_cls)) = (defined, actual) {
+                if def_cls != act_cls {
+                    return Err(FlashError::ToolFailed {
+                        tool: "frdm-cxxrtl".to_string(),
+                        exit_code: None,
+                        detail: format!("CXXRTL class mismatch: pin_map.h has `{def_cls}` but design_cxxrtl.cpp declares `{act_cls}`"),
+                    });
+                }
+            }
+        }
     }
 
     let mut gcc_args: Vec<String> = vec![

@@ -1,0 +1,13 @@
+{
+  "name": "rv32i_frdm_mcxa156",
+  "part": "xc7z020clg400-1",
+  "top_module": "rv32_top",
+  "top_tb": "",
+  "design_sources": [
+    "rtl/rv32_top.v"
+  ],
+  "sim_sources": [],
+  "constraints": [
+    "xdc/frdm_mcxa156_rv32.xdc"
+  ]
+}

@@ -23,6 +23,12 @@ pub const RAMB_DELAY_NS: f64 = 1.800;
 pub const FF_CKO_NS: f64 = 0.456;
 pub const FF_SU_NS: f64 = 0.150;
 
+/// Sub-cycle discrete-event timing constants (1 tick = 100 ps).
+pub const SUB_TICK_PS: u32 = 100;
+pub const LUT_DELAY_TICKS: u32 = 15;
+pub const CARRY_DELAY_TICKS: u32 = 3;
+pub const T_SETUP_TICKS: u32 = 5;
+
 /// Per-net routing delay heuristic constants (ns).
 pub const NET_BASE_ROUTING_NS: f64 = 0.250;
 pub const NET_FANOUT_STEP_NS: f64 = 0.060;
@@ -62,6 +68,26 @@ pub struct StaReport {
     pub critical_path: Vec<CriticalPathNode>,
     pub utilization: UtilizationReport,
     pub is_estimated_model: bool,
+    #[serde(default)]
+    pub net_delays: Vec<NetDelayEstimate>,
+}
+
+/// Sub-cycle combinational delay estimate for a single net/signal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetDelayEstimate {
+    pub net_name: String,
+    pub lut_levels: u32,
+    pub carry_stages: u32,
+    pub delay_ticks: u32,
+    pub delay_ns: f64,
+}
+
+/// Collection of per-net sub-cycle delay estimates for a synthesized module.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetDelayReport {
+    pub tick_ps: u32,
+    pub setup_ticks: u32,
+    pub nets: Vec<NetDelayEstimate>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +183,136 @@ pub fn estimated_cell_delay_ns(cell_type: &str) -> f64 {
         "RAMB18E1" | "RAMB36E1" => RAMB_DELAY_NS,
         _ => 0.0,
     }
+}
+
+/// Return `(delay_ticks, is_lut, is_carry)` for sub-cycle gate-delay modeling (1 tick = 100 ps).
+pub fn estimate_cell_delay_ticks(cell_type: &str) -> (u32, bool, bool) {
+    match cell_type {
+        "LUT1" | "LUT2" | "LUT3" | "LUT4" | "LUT5" | "LUT6" => (LUT_DELAY_TICKS, true, false),
+        "CARRY4" => (CARRY_DELAY_TICKS, false, true),
+        "MUXF7" | "MUXF8" => (5, false, false),
+        "DSP48E1" | "RAMB18E1" | "RAMB36E1" => (20, false, false),
+        _ => (0, false, false),
+    }
+}
+
+/// Parse combinational logic-depth levels from a [`YosysModule`] and compute per-net `delay_ticks`.
+pub fn compute_net_delay_estimates(module: &YosysModule) -> Result<NetDelayReport, StaError> {
+    let mut graph: DiGraph<(u32, bool, bool), ()> = DiGraph::new();
+    let mut net_driver: HashMap<u64, NodeIndex> = HashMap::new();
+    let mut net_sinks: BTreeMap<u64, Vec<NodeIndex>> = BTreeMap::new();
+
+    for port in module.ports.values() {
+        if port.direction == "input" {
+            let idx = graph.add_node((0, false, false));
+            for bit in &port.bits {
+                if let NetBit::Signal(sig) = bit {
+                    net_driver.insert(*sig, idx);
+                }
+            }
+        }
+    }
+
+    for cell in module.cells.values() {
+        if is_flip_flop(&cell.cell_type) {
+            let launch_idx = graph.add_node((0, false, false));
+            for (pin_name, bits) in &cell.connections {
+                if !is_clock_pin(pin_name) && is_output_pin(cell, pin_name) {
+                    for bit in bits {
+                        if let NetBit::Signal(sig) = bit {
+                            net_driver.insert(*sig, launch_idx);
+                        }
+                    }
+                }
+            }
+        } else {
+            let spec = estimate_cell_delay_ticks(&cell.cell_type);
+            let comb_idx = graph.add_node(spec);
+            for (pin_name, bits) in &cell.connections {
+                if is_clock_pin(pin_name) {
+                    continue;
+                }
+                if is_output_pin(cell, pin_name) {
+                    for bit in bits {
+                        if let NetBit::Signal(sig) = bit {
+                            net_driver.insert(*sig, comb_idx);
+                        }
+                    }
+                } else {
+                    for bit in bits {
+                        if let NetBit::Signal(sig) = bit {
+                            net_sinks.entry(*sig).or_default().push(comb_idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (sig, sinks) in &net_sinks {
+        if let Some(&driver_idx) = net_driver.get(sig) {
+            for &sink_idx in sinks {
+                graph.add_edge(driver_idx, sink_idx, ());
+            }
+        }
+    }
+
+    let topo = toposort(&graph, None).map_err(|_| StaError::CombinationalLoop {
+        cell_name: "net_delay_eval".to_string(),
+    })?;
+
+    let mut ticks_dp = vec![0u32; graph.node_count()];
+    let mut lut_dp = vec![0u32; graph.node_count()];
+    let mut carry_dp = vec![0u32; graph.node_count()];
+
+    for &u in &topo {
+        let (cell_ticks, is_lut, is_carry) = graph[u];
+        let u_ticks = ticks_dp[u.index()] + cell_ticks;
+        let u_luts = lut_dp[u.index()] + u32::from(is_lut);
+        let u_carries = carry_dp[u.index()] + u32::from(is_carry);
+        ticks_dp[u.index()] = u_ticks;
+        lut_dp[u.index()] = u_luts;
+        carry_dp[u.index()] = u_carries;
+
+        let mut edges = graph.neighbors(u).detach();
+        while let Some((_, v)) = edges.next(&graph) {
+            if u_ticks > ticks_dp[v.index()] {
+                ticks_dp[v.index()] = u_ticks;
+                lut_dp[v.index()] = u_luts;
+                carry_dp[v.index()] = u_carries;
+            }
+        }
+    }
+
+    let mut nets = Vec::new();
+    for (net_name, net) in &module.netnames {
+        let mut max_ticks = 0u32;
+        let mut max_luts = 0u32;
+        let mut max_carries = 0u32;
+        for bit in &net.bits {
+            if let NetBit::Signal(sig) = bit {
+                if let Some(&drv) = net_driver.get(sig) {
+                    max_ticks = max_ticks.max(ticks_dp[drv.index()]);
+                    max_luts = max_luts.max(lut_dp[drv.index()]);
+                    max_carries = max_carries.max(carry_dp[drv.index()]);
+                }
+            }
+        }
+        nets.push(NetDelayEstimate {
+            net_name: net_name.clone(),
+            lut_levels: max_luts,
+            carry_stages: max_carries,
+            delay_ticks: max_ticks,
+            delay_ns: (f64::from(max_ticks) * f64::from(SUB_TICK_PS)) / 1000.0,
+        });
+    }
+    nets.sort_by(|a, b| b.delay_ticks.cmp(&a.delay_ticks).then(a.net_name.cmp(&b.net_name)));
+
+    Ok(NetDelayReport {
+        tick_ps: SUB_TICK_PS,
+        setup_ticks: T_SETUP_TICKS,
+        nets,
+    })
 }
 
 /// Compute the per-net routing delay heuristic (ns) from sink fanout.
@@ -394,6 +550,10 @@ pub fn run_sta(module: &YosysModule, target_clock_ns: f64) -> Result<StaReport, 
         target_fmax_mhz
     };
 
+    let net_delays = compute_net_delay_estimates(module)
+        .map(|r| r.nets)
+        .unwrap_or_default();
+
     Ok(StaReport {
         target_clock_ns,
         target_fmax_mhz,
@@ -405,6 +565,7 @@ pub fn run_sta(module: &YosysModule, target_clock_ns: f64) -> Result<StaReport, 
         critical_path,
         utilization,
         is_estimated_model: true,
+        net_delays,
     })
 }
 
@@ -420,4 +581,56 @@ fn is_output_pin(cell: &YosysCell, pin_name: &str) -> bool {
         pin_name,
         "O" | "Y" | "Q" | "CO" | "DO" | "DOA" | "DOB" | "P"
     )
+}
+
+#[cfg(test)]
+mod delay_tests {
+    use super::*;
+    use crate::netlist::parse_yosys_json;
+
+    #[test]
+    fn computes_sub_cycle_net_delay_ticks_from_lut_and_carry_depth() {
+        let json = r#"{
+            "modules": {
+                "comb_depth": {
+                    "ports": {
+                        "a": { "direction": "input", "bits": [2] },
+                        "b": { "direction": "input", "bits": [3] },
+                        "y": { "direction": "output", "bits": [6] }
+                    },
+                    "cells": {
+                        "u_lut1": {
+                            "type": "LUT2",
+                            "port_directions": { "I0": "input", "I1": "input", "O": "output" },
+                            "connections": { "I0": [2], "I1": [3], "O": [4] }
+                        },
+                        "u_carry": {
+                            "type": "CARRY4",
+                            "port_directions": { "CI": "input", "CO": "output" },
+                            "connections": { "CI": [4], "CO": [5] }
+                        },
+                        "u_lut2": {
+                            "type": "LUT4",
+                            "port_directions": { "I0": "input", "O": "output" },
+                            "connections": { "I0": [5], "O": [6] }
+                        }
+                    },
+                    "netnames": {
+                        "n_lut1": { "bits": [4] },
+                        "n_carry": { "bits": [5] },
+                        "y": { "bits": [6] }
+                    }
+                }
+            }
+        }"#;
+        let netlist = parse_yosys_json(json).unwrap();
+        let module = netlist.modules.get("comb_depth").unwrap();
+        let report = compute_net_delay_estimates(module).unwrap();
+        assert_eq!(report.tick_ps, 100);
+        assert_eq!(report.setup_ticks, 5);
+        let y_est = report.nets.iter().find(|n| n.net_name == "y").unwrap();
+        assert_eq!(y_est.lut_levels, 2);
+        assert_eq!(y_est.carry_stages, 1);
+        assert_eq!(y_est.delay_ticks, 15 + 3 + 15);
+    }
 }

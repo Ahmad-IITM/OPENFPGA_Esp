@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 
 #if defined(__ZEPHYR__)
 #include <zephyr/kernel.h>
@@ -116,6 +117,12 @@ const uint32_t g_flash_config[4] = {
 namespace {
 
 constexpr size_t MAX_ILA_SAMPLES = 1024;
+
+volatile bool g_pending_loadb = false;
+uint32_t g_pending_loadb_addr = 0;
+uint32_t g_pending_loadb_data = 0;
+volatile bool g_pending_reg_read = false;
+uint8_t g_pending_reg_idx = 0;
 
 // MCXA156 MRCC0 (Peripheral Clock Control & Reset Release) base address
 constexpr uintptr_t MCXA_MRCC0_BASE = 0x40091000u;
@@ -544,6 +551,110 @@ void handle_control_line(const char* line) {
     } else if (std::strncmp(line, "VIRT_REL ", 9) == 0) {
         uint16_t rel_mask = static_cast<uint16_t>(std::strtoul(line + 9, nullptr, 0));
         virtual_override_mask = static_cast<uint16_t>(virtual_override_mask & ~rel_mask);
+    } else if (std::strncmp(line, "LOADB:", 6) == 0) {
+        // LOADB:<hex_addr>:<hex_data> (supports 32-bit RV32I and 16-bit RV16I-Lite)
+        const char* p = line + 6;
+        const char* colon = std::strchr(p, ':');
+        if (colon) {
+            uint32_t addr = static_cast<uint32_t>(std::strtoul(p, nullptr, 16));
+            uint32_t data = static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 16));
+            g_pending_loadb_addr = addr;
+            g_pending_loadb_data = data;
+            g_pending_loadb = true;
+        }
+    } else if (std::strncmp(line, "REG:", 4) == 0) {
+        g_pending_reg_idx = static_cast<uint8_t>(std::strtoul(line + 4, nullptr, 0) & 0x1Fu);
+        g_pending_reg_read = true;
+    }
+}
+
+// SFINAE detection for optional RV32I / RV16I-Lite IMEM & Register-File CXXRTL ports
+template <typename T, typename = void>
+struct has_imem_ports : std::false_type {};
+
+template <typename T>
+struct has_imem_ports<
+    T,
+    std::void_t<decltype(std::declval<T&>().p_imem__we),
+                decltype(std::declval<T&>().p_imem__waddr),
+                decltype(std::declval<T&>().p_imem__wdata),
+                decltype(std::declval<T&>().p_sysclk)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct has_reg_ports : std::false_type {};
+
+template <typename T>
+struct has_reg_ports<
+    T,
+    std::void_t<decltype(std::declval<T&>().p_reg__sel),
+                decltype(std::declval<T&>().p_reg__out)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct has_pc_instr_ports : std::false_type {};
+
+template <typename T>
+struct has_pc_instr_ports<
+    T,
+    std::void_t<decltype(std::declval<T&>().p_pc__out),
+                decltype(std::declval<T&>().p_instr__out),
+                decltype(std::declval<T&>().p_alu__out)>> : std::true_type {};
+
+template <typename Top>
+void sfinae_loadb_write(Top& top, uint32_t addr, uint32_t data) {
+    if constexpr (has_imem_ports<Top>::value) {
+        top.p_imem__we.set(1u);
+        top.p_imem__waddr.set(addr);
+        // Truncates cleanly to 16 bits for RV16I-Lite or full 32 bits for RV32I
+        top.p_imem__wdata.set(data);
+        top.p_sysclk.set(0u);
+        top.step();
+        top.p_sysclk.set(1u);
+        top.step();
+        top.p_imem__we.set(0u);
+        top.p_sysclk.set(0u);
+        top.step();
+        char resp[48];
+        std::snprintf(resp, sizeof(resp), "LOADB_OK:%02lX:%08lX\n",
+                      static_cast<unsigned long>(addr & 0xFFu),
+                      static_cast<unsigned long>(data));
+        vcom_write_str(resp);
+    } else {
+        (void)top;
+        (void)addr;
+        (void)data;
+        vcom_write_str("LOADB_ERR:NO_IMEM_PORTS\n");
+    }
+}
+
+template <typename Top>
+void sfinae_read_reg(Top& top, uint8_t reg_idx) {
+    if constexpr (has_reg_ports<Top>::value) {
+        top.p_reg__sel.set(static_cast<uint32_t>(reg_idx & 0x1Fu));
+        top.eval();
+        uint32_t reg_val = top.p_reg__out.template get<uint32_t>();
+        if constexpr (has_pc_instr_ports<Top>::value) {
+            uint32_t pc_val = top.p_pc__out.template get<uint32_t>();
+            uint32_t instr_val = top.p_instr__out.template get<uint32_t>();
+            uint32_t alu_val = top.p_alu__out.template get<uint32_t>();
+            char resp[96];
+            std::snprintf(resp, sizeof(resp), "REG:%u:%08lX:PC=%08lX:IR=%08lX:ALU=%08lX\n",
+                          static_cast<unsigned>(reg_idx),
+                          static_cast<unsigned long>(reg_val),
+                          static_cast<unsigned long>(pc_val),
+                          static_cast<unsigned long>(instr_val),
+                          static_cast<unsigned long>(alu_val));
+            vcom_write_str(resp);
+        } else {
+            char resp[40];
+            std::snprintf(resp, sizeof(resp), "REG:%u:%08lX\n",
+                          static_cast<unsigned>(reg_idx),
+                          static_cast<unsigned long>(reg_val));
+            vcom_write_str(resp);
+        }
+    } else {
+        (void)top;
+        (void)reg_idx;
+        vcom_write_str("REG_ERR:NO_REG_PORTS\n");
     }
 }
 
@@ -770,6 +881,15 @@ int main() {
             } else {
                 cmd_len = 0;
             }
+        }
+
+        if (g_pending_loadb) {
+            g_pending_loadb = false;
+            sfinae_loadb_write(top, g_pending_loadb_addr, g_pending_loadb_data);
+        }
+        if (g_pending_reg_read) {
+            g_pending_reg_read = false;
+            sfinae_read_reg(top, g_pending_reg_idx);
         }
 
         uint16_t phys = 0;

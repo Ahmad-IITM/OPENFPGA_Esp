@@ -85,15 +85,17 @@ See the [User Manual](MANUAL.md) for the full walkthrough.
 ## Architecture
 
 ```text
-ui/                  Tauri v2 desktop shell (Rust backend + React / TypeScript / Tailwind)
-crates/              Rust Cargo workspace
-├─ openfpga-xdc      XDC parser, Virtual Z7-20 ↔ target pin map, DRC, physical/virtual arbitration
-├─ openfpga-sta      Yosys elaboration, RTL graph extraction, CXXRTL generation, static timing analysis
-├─ openfpga-hw       Toolchain resolution/flashing, COM + JTAG detection, serial transport, HIL telemetry
-├─ openfpga-wave     VCD parser, ILA trigger ring buffer, forced-stimulus waveform generator
+ui/                   Tauri v2 desktop shell (Rust backend + React / TypeScript / Tailwind)
+crates/               Rust Cargo workspace
+├─ openfpga-xdc       XDC parser, Virtual Z7-20 ↔ target pin map, DRC, physical/virtual arbitration
+├─ openfpga-sta       Yosys elaboration, RTL graph extraction, CXXRTL name-mangling & verifier, STA
+├─ openfpga-hw        Toolchain resolution/flashing, COM + JTAG detection, serial transport (`LOADB`/`REG` + COBS)
+├─ openfpga-wave      VCD parser, ILA trigger ring buffer, forced-stimulus waveform generator
+├─ openfpga-asm       RV32I / RV16I-Lite assembler and golden RV32I differential lockstep fuzzer
 └─ openfpga-toolchain Offline toolchain archive importer and verification
-firmware/            Bare-metal Cortex-M33 (frdm_mcxa156) and PlatformIO/Arduino (esp32s3, esp32s2) CXXRTL harnesses
-docs/                Images and supporting documentation
+firmware/             C++20 `DelayedWire`, bare-metal Cortex-M33 (`frdm_mcxa156`), and ESP32 CXXRTL harnesses
+examples/             Ready-to-open example projects (`rv32i_frdm_mcxa156`)
+docs/                 Images and supporting documentation
 ```
 
 ## Hardware-in-the-loop verification (NXP FRDM-MCXA156)
@@ -117,10 +119,11 @@ The bare-metal firmware handles `Reset_Handler` with FPU enable (`CPACR`), VTOR 
 | Silicon and memory | NXP `MCXA156VLL`, Cortex-M33, 1 MB flash, 120 KB ECC SRAM |
 | Compiler / flasher | `arm-none-eabi-g++` (Arm GNU Toolchain 13.3.Rel1, `-O2`, hard-float) + `pyocd` (`mcxa156`) |
 | Serial link | MCU-Link `LPUART0` VCOM (`P0_2` RX / `P0_3` TX), 115,200 baud 8N1 (86.8 µs/byte) |
-| Firmware (`frdm_mcxa156_hil`) | 39,860 B `.bin` (38,780 B `.text`, 120 B `.data`, 12,728 B `.bss`; 51,628 B total) |
+| Firmware (`frdm_mcxa156_hil.elf`, `rv32_top`) | 32,248 B `.text`, 120 B `.data`, 12,744 B `.bss` (45,112 B dec; **SRAM ≈ 12.6 KB << 120 KB**) |
 | HLA ring buffer | 1024 × 32-bit (4,096 B in `.bss`); 25% pre-trigger (256) / 75% post-trigger (768) |
-| Rust tests (`cargo test --workspace --offline`) | 41 passed, 0 failed, 2 ignored (need `OSS_CAD_SUITE_PATH`) |
-| Frontend (`tsc -b && vite build`) | 0 TypeScript/Vite errors (1957 modules) |
+| Rust tests (`cargo test --workspace --offline`) | 52 passed, 0 failed, 2 ignored (need `OSS_CAD_SUITE_PATH`) |
+| Host C++20 `DelayedWire` test (`g++ -std=c++20`) | 0 warnings/errors (`DelayedWire glitch & setup-violation test PASSED`) |
+| Frontend (`tsc -b && vite build`) | 0 TypeScript/Vite errors (1959 modules) |
 
 <details>
 <summary><strong>Cycle-accurate timing and latency measurements (10-cycle pulse FSM)</strong></summary>
@@ -172,6 +175,15 @@ npm --prefix ui run build             # tsc -b && vite build
 ```
 
 ## What's new
+
+### v1.3.0
+- **RV32I soft-core flow, `openfpga-asm` and Assembly Terminal:** native Rust RV32I / RV16I-Lite assembler (`crates/openfpga-asm`), `rv32_top.v` example project (`examples/rv32i_frdm_mcxa156/`), Assembly Terminal tab, and UART `LOADB:<addr>:<hex>` / `REG:<idx>` firmware streaming & register peek.
+- **Differential lockstep fuzzer (`crates/openfpga-asm/src/rv32_ref.rs`):** golden RV32I reference stepper with one-click **Run Lockstep Fuzz** + **Inject Bug** verification reporting exact mismatch cycle, PC, instruction, and expected vs. actual state.
+- **Turbo Host Mode, Split-Brain Co-Sim, Time-Travel and Chaos / Fault Sweep (`host_accel.rs`):** multi-core host batch evaluation, Split-Brain UART I/O mirroring, periodic **Time-Travel Snapshots** (`Step Back -1000` + scrubber), and parallel fault injection (`Stuck-At-0`, `Stuck-At-1`, `SEU Bit-Flip`).
+- **Dynamic toggle / power activity heatmap and Ghost LED preview:** per-net switching activity (`alpha`, `COOL`/`WARM`/`HOT`) across `WaveformIlaView` and `RtlSchematicView`, plus non-mutating hover preview (`preview_virtual_inputs`) on Virtual Z7-20 switches/buttons.
+- **Upgraded RTL Schematic viewer:** orthogonal Manhattan wire routing, `IN`/`OUT`/`IO` direction badges, pan/zoom/minimap, hover/click net tracing, cell-type color coding, toggleable net labels & heatmap tint, and scrollable editor tab bar.
+- **Dark / Light / System theme and Virtual Board fixes:** persisted `openfpga_theme` toggle in Settings popover, CSS variable design tokens across IDE panels, responsive non-clipping Virtual Board layout, and dynamic board-aware pin labels (`FRDM-MCXA156` vs. `ESP32`).
+- **CXXRTL name-mangling and sub-cycle `DelayedWire`:** `mangle_cxxrtl_ident` / `verify_cxxrtl_pin_map_match` (`OPENFPGA_CXXRTL_CLASS p_rv32__top`) and C++20 `DelayedWire` (`firmware/common/delayed_wire.hpp`) for sub-cycle gate-delay & glitch timing mode.
 
 ### v1.2.0
 - **End-to-end FRDM-MCXA156 bare-metal HIL and half-cycle HLA (hardware verified):** FPU enable, VTOR setup, SRAM ECC init, MRCC0 clock/reset release, half-cycle `sysclk` stepping, and active-low `SW2` / `SW3` sensing.

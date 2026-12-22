@@ -1,3 +1,4 @@
+mod host_accel;
 mod mock_hil;
 mod project;
 mod serial_ports;
@@ -55,6 +56,7 @@ pub struct AppState {
     pub input_seq: u16,
     pub ila_buffer: IlaCaptureBuffer,
     pub mock_context: Arc<Mutex<MockProjectContext>>,
+    pub host_accel: host_accel::HostAccelState,
 }
 
 fn sync_mock_context(guard: &AppState, bump_generation: bool) {
@@ -362,6 +364,8 @@ fn run_synthesis_and_sta(
         let mut guard = state.lock().map_err(|e| e.to_string())?;
         guard.active_drc = Some(drc.clone());
         guard.active_top_module = top_module.clone();
+        guard.active_hdl_source = hdl_source.clone();
+        guard.active_file_ext = file_ext.clone();
         sync_mock_context(&guard, false);
     }
     let _ = app.emit("drc-updated", &drc);
@@ -709,6 +713,15 @@ fn connect_hil(
                         };
                         let _ = app_clone.emit("ila-trigger-idx", trigger_idx);
                         let _ = app_clone.emit("ila-triggered", &wf);
+                    }
+                    AsciiHilEvent::LoadbAck { ok, detail } => {
+                        let _ = app_clone.emit(
+                            "hil-loadb-ack",
+                            serde_json::json!({ "ok": ok, "detail": detail }),
+                        );
+                    }
+                    AsciiHilEvent::RegResponse(line) => {
+                        let _ = app_clone.emit("hil-reg-response", &line);
                     }
                 }
             }
@@ -1082,6 +1095,7 @@ fn create_project(
         guard.active_drc = None;
         guard.active_sta = None;
         guard.active_top_module = proj.manifest.top_module.clone();
+        guard.host_accel.reset_timeline();
         sync_mock_context(&guard, true);
     }
     let _ = app.emit("project-changed", &proj.manifest);
@@ -1101,6 +1115,7 @@ fn open_project(
         guard.active_drc = None;
         guard.active_sta = None;
         guard.active_top_module = proj.manifest.top_module.clone();
+        guard.host_accel.reset_timeline();
         sync_mock_context(&guard, true);
     }
     let _ = app.emit("project-changed", &proj.manifest);
@@ -1184,6 +1199,8 @@ fn build_and_flash_esp32(
         let mut guard = state.lock().map_err(|e| e.to_string())?;
         guard.active_drc = Some(drc.clone());
         guard.active_top_module = top_module.clone();
+        guard.active_hdl_source = hdl_source.clone();
+        guard.active_file_ext = file_ext.clone();
         sync_mock_context(&guard, false);
     }
     let _ = app.emit("drc-updated", &drc);
@@ -1492,6 +1509,361 @@ fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(path.trim()).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn assemble_source(source: String, arch: String) -> Result<openfpga_asm::AsmProgram, String> {
+    let asm_arch = match arch.trim().to_ascii_lowercase().as_str() {
+        "rv16" | "rv16i" | "rv16i_lite" | "rv16i-lite" => openfpga_asm::AsmArch::Rv16iLite,
+        _ => openfpga_asm::AsmArch::Rv32i,
+    };
+    openfpga_asm::assemble(&source, asm_arch).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn load_program_uart(
+    state: State<'_, SharedState>,
+    words: Vec<u32>,
+) -> Result<usize, String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    let Some(session) = guard.hil_session.as_ref() else {
+        return Err("No active HIL serial connection. Connect to COM port first.".to_string());
+    };
+    if !session.is_ascii_mode() {
+        return Err(
+            "Active connection does not support ASCII LOADB (switch to FRDM-MCXA156 UART or check connection)."
+                .to_string(),
+        );
+    }
+    for (addr, word) in words.iter().enumerate() {
+        let cmd = format!("LOADB:{:02X}:{:08X}", addr & 0xFF, word);
+        session.send_ascii_command(cmd);
+    }
+    Ok(words.len())
+}
+
+#[tauri::command]
+fn read_register_uart(state: State<'_, SharedState>, reg_index: u8) -> Result<(), String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    let Some(session) = guard.hil_session.as_ref() else {
+        return Err("No active HIL serial connection. Connect to COM port first.".to_string());
+    };
+    if !session.is_ascii_mode() {
+        return Err(
+            "Active connection does not support ASCII REG read (switch to FRDM-MCXA156 UART)."
+                .to_string(),
+        );
+    }
+    session.send_ascii_command(format!("REG:{}", reg_index & 0x1F));
+    Ok(())
+}
+
+fn parse_dut_bug_mode(inject_bug: Option<bool>, raw: Option<&str>) -> openfpga_asm::DutBugMode {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("flip_alu_lsb") | Some("alu") => openfpga_asm::DutBugMode::FlipAluLsb,
+        Some("skip_branch") | Some("branch") => openfpga_asm::DutBugMode::SkipBranch,
+        Some("wrong_store_offset") | Some("store") => openfpga_asm::DutBugMode::WrongStoreOffset,
+        Some("corrupt_pc_step") | Some("pc") => openfpga_asm::DutBugMode::CorruptPcStep,
+        Some("none") | Some("") => openfpga_asm::DutBugMode::None,
+        _ if inject_bug.unwrap_or(false) => openfpga_asm::DutBugMode::FlipAluLsb,
+        _ => openfpga_asm::DutBugMode::None,
+    }
+}
+
+#[tauri::command]
+fn run_rv32_lockstep_fuzz(
+    source: Option<String>,
+    words: Option<Vec<u32>>,
+    max_cycles: Option<u64>,
+    inject_bug: Option<bool>,
+    bug_mode: Option<String>,
+    bug_cycle: Option<u64>,
+) -> Result<openfpga_asm::LockstepFuzzReport, String> {
+    let program_words = if let Some(w) = words.filter(|v| !v.is_empty()) {
+        w
+    } else if let Some(src) = source.filter(|s| !s.trim().is_empty()) {
+        openfpga_asm::assemble(&src, openfpga_asm::AsmArch::Rv32i)
+            .map_err(|e| e.to_string())?
+            .words
+    } else {
+        openfpga_asm::assemble(
+            openfpga_asm::DEFAULT_LOCKSTEP_SMOKE_ASM,
+            openfpga_asm::AsmArch::Rv32i,
+        )
+        .map_err(|e| e.to_string())?
+        .words
+    };
+    let mode = parse_dut_bug_mode(inject_bug, bug_mode.as_deref());
+    let cycles = max_cycles.unwrap_or(128).clamp(1, 10_000);
+    Ok(host_accel::run_rv32_lockstep_fuzz_program(
+        &program_words,
+        cycles,
+        mode,
+        bug_cycle,
+    ))
+}
+
+#[tauri::command]
+fn preview_virtual_inputs(
+    state: State<'_, SharedState>,
+    inputs_mask: u16,
+) -> Result<u16, String> {
+    let (hdl_source, file_ext, in_bits, out_bits, mapped_bits, epoch, cached) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        let ctx = guard.mock_context.lock().map_err(|e| e.to_string())?;
+        let epoch = host_accel::compute_preview_epoch(
+            ctx.generation,
+            &ctx.hdl_source,
+            &ctx.file_ext,
+            &ctx.input_port_bits,
+            &ctx.output_port_bits,
+            ctx.mapped_output_bits,
+        );
+        let cached = guard.host_accel.get_cached_preview(epoch, inputs_mask);
+        (
+            ctx.hdl_source.clone(),
+            ctx.file_ext.clone(),
+            ctx.input_port_bits.clone(),
+            ctx.output_port_bits.clone(),
+            ctx.mapped_output_bits,
+            epoch,
+            cached,
+        )
+    };
+
+    if let Some(hit) = cached {
+        return Ok(hit);
+    }
+
+    let preview_mask = host_accel::evaluate_preview_outputs_mask(
+        &hdl_source,
+        &file_ext,
+        &in_bits,
+        &out_bits,
+        mapped_bits,
+        inputs_mask,
+    );
+
+    if let Ok(mut guard) = state.lock() {
+        guard
+            .host_accel
+            .put_cached_preview(epoch, inputs_mask, preview_mask);
+    }
+    Ok(preview_mask)
+}
+
+#[tauri::command]
+fn get_host_accel_status(state: State<'_, SharedState>) -> Result<host_accel::TurboHostStatus, String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    Ok(guard.host_accel.status())
+}
+
+#[tauri::command]
+fn set_turbo_host_mode(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    enabled: bool,
+) -> Result<host_accel::TurboHostStatus, String> {
+    let status = {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.host_accel.turbo_enabled = enabled;
+        guard.host_accel.status()
+    };
+    let _ = app.emit("host-accel-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn set_split_brain_mode(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    enabled: bool,
+) -> Result<host_accel::TurboHostStatus, String> {
+    let status = {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        guard.host_accel.split_brain_enabled = enabled;
+        if enabled {
+            guard.host_accel.turbo_enabled = true;
+        }
+        guard.host_accel.status()
+    };
+    let _ = app.emit("host-accel-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn step_host_batch(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    inputs_mask: u16,
+    batch_cycles: u64,
+) -> Result<host_accel::TurboHostStatus, String> {
+    let (hdl_source, file_ext, in_bits, out_bits, threads, split_brain, session_cmd) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        let ctx = guard.mock_context.lock().map_err(|e| e.to_string())?;
+        (
+            ctx.hdl_source.clone(),
+            ctx.file_ext.clone(),
+            ctx.input_port_bits.clone(),
+            ctx.output_port_bits.clone(),
+            guard.host_accel.worker_threads,
+            guard.host_accel.split_brain_enabled,
+            guard.hil_session.is_some(),
+        )
+    };
+
+    if hdl_source.trim().is_empty() {
+        return Err(
+            "No HDL source loaded in simulation context. Validate XDC or edit HDL before stepping Turbo Host."
+                .to_string(),
+        );
+    }
+
+    let (mut out_mask, executed) = host_accel::run_parallel_host_batch(
+        &hdl_source,
+        &file_ext,
+        &in_bits,
+        &out_bits,
+        inputs_mask,
+        batch_cycles.max(1),
+        threads,
+    );
+
+    let (status, cycle_now) = {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        // Seed cycle-0 baseline snapshot before advancing so Step Back (-1000) works from cycle 1000.
+        if guard.host_accel.snapshots.is_empty() && guard.host_accel.total_host_cycles == 0 {
+            guard.host_accel.maybe_record_snapshot(0, inputs_mask, 0);
+        }
+        if let Some(fault) = guard.host_accel.active_fault.clone() {
+            if guard.host_accel.total_host_cycles + executed >= fault.target_cycle {
+                if let Some((_, bit)) = out_bits
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(&fault.net_name))
+                {
+                    out_mask = host_accel::apply_fault_to_mask(out_mask, *bit, fault.kind);
+                }
+            }
+        }
+        guard.host_accel.total_host_cycles = guard.host_accel.total_host_cycles.wrapping_add(executed);
+        let cyc = guard.host_accel.total_host_cycles;
+        guard.host_accel.maybe_record_snapshot(cyc, inputs_mask, out_mask);
+        if split_brain && session_cmd {
+            if let Some(sess) = &guard.hil_session {
+                sess.send_ascii_command(format!("IN:{inputs_mask:04X}"));
+            }
+        }
+        (guard.host_accel.status(), cyc)
+    };
+
+    let frame = DeviceTelemetryFrame {
+        seq: (cycle_now & 0xFFFF) as u16,
+        outputs_mask: out_mask,
+        physical_inputs_mask: inputs_mask,
+        sim_cycles: cycle_now,
+        status_flags: 1,
+    };
+    let _ = app.emit("hil-telemetry", &frame);
+    let _ = app.emit("host-accel-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn get_timeline_snapshots(
+    state: State<'_, SharedState>,
+) -> Result<Vec<host_accel::CycleSnapshot>, String> {
+    let guard = state.lock().map_err(|e| e.to_string())?;
+    Ok(guard.host_accel.snapshots.iter().cloned().collect())
+}
+
+#[tauri::command]
+fn rewind_to_cycle(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    target_cycle: u64,
+) -> Result<host_accel::CycleSnapshot, String> {
+    let (snap, status) = {
+        let mut guard = state.lock().map_err(|e| e.to_string())?;
+        let snap = guard
+            .host_accel
+            .rewind_and_fork(target_cycle)
+            .ok_or_else(|| "No recorded snapshot at or before target cycle.".to_string())?;
+        (snap, guard.host_accel.status())
+    };
+    let frame = DeviceTelemetryFrame {
+        seq: (snap.cycle & 0xFFFF) as u16,
+        outputs_mask: snap.outputs_mask,
+        physical_inputs_mask: snap.inputs_mask,
+        sim_cycles: snap.cycle,
+        status_flags: 1,
+    };
+    let _ = app.emit("hil-telemetry", &frame);
+    let _ = app.emit("host-accel-changed", &status);
+    let _ = app.emit("virtual-inputs-changed", snap.inputs_mask);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn inject_fault(
+    state: State<'_, SharedState>,
+    net_name: String,
+    kind: host_accel::FaultKind,
+    target_cycle: u64,
+) -> Result<(), String> {
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    guard.host_accel.active_fault = Some(host_accel::FaultSpec {
+        net_name,
+        kind,
+        target_cycle,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_injected_fault(state: State<'_, SharedState>) -> Result<(), String> {
+    let mut guard = state.lock().map_err(|e| e.to_string())?;
+    guard.host_accel.active_fault = None;
+    Ok(())
+}
+
+#[tauri::command]
+fn run_fault_sweep(
+    state: State<'_, SharedState>,
+    inputs_mask: u16,
+    nets: Vec<String>,
+) -> Result<host_accel::FaultSweepReport, String> {
+    let (hdl_source, file_ext, in_bits, out_bits, threads) = {
+        let guard = state.lock().map_err(|e| e.to_string())?;
+        let ctx = guard.mock_context.lock().map_err(|e| e.to_string())?;
+        (
+            ctx.hdl_source.clone(),
+            ctx.file_ext.clone(),
+            ctx.input_port_bits.clone(),
+            ctx.output_port_bits.clone(),
+            guard.host_accel.worker_threads,
+        )
+    };
+    if hdl_source.trim().is_empty() {
+        return Err(
+            "No HDL source loaded. Open a project or validate XDC before running Chaos Sweep."
+                .to_string(),
+        );
+    }
+    if out_bits.is_empty() {
+        return Err(
+            "No mapped output ports in active XDC. Run XDC validation with output pins before Chaos Sweep."
+                .to_string(),
+        );
+    }
+    Ok(host_accel::run_parallel_fault_sweep(
+        &hdl_source,
+        &file_ext,
+        &in_bits,
+        &out_bits,
+        inputs_mask,
+        &nets,
+        threads,
+    ))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1536,6 +1908,20 @@ pub fn run() {
             install_pio_toolchain,
             install_python_and_pio,
             read_text_file,
+            assemble_source,
+            load_program_uart,
+            read_register_uart,
+            run_rv32_lockstep_fuzz,
+            preview_virtual_inputs,
+            get_host_accel_status,
+            set_turbo_host_mode,
+            set_split_brain_mode,
+            step_host_batch,
+            get_timeline_snapshots,
+            rewind_to_cycle,
+            inject_fault,
+            clear_injected_fault,
+            run_fault_sweep,
             scan_serial_ports,
             list_serial_ports,
             get_mock_mode,

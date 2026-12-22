@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 openfpga-hw = { path = "../../crates/openfpga-hw" }
 openfpga-sta = { path = "../../crates/openfpga-sta" }
 openfpga-toolchain = { path = "../../crates/openfpga-toolchain" }
+openfpga-asm = { path = "../../crates/openfpga-asm" }
 openfpga-wave = { path = "../../crates/openfpga-wave" }
 openfpga-xdc = { path = "../../crates/openfpga-xdc" }
 serde = { workspace = true }
